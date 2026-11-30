@@ -139,6 +139,84 @@ describe('QueryStringManager', () => {
       expect(api.getActionsManager().executeActions).not.toHaveBeenCalled();
     });
 
+    describe('should wait for a recording that has not been saved yet', () => {
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const setUp = (secondsAgo: number) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(1793297427000 + secondsAgo * 1000));
+        setQueryString(
+          '?advanced-camera-card-action.id.camera_select=camera.office' +
+            '&advanced-camera-card-action.id.recording_at=1793297427' +
+            '&advanced-camera-card-action.id.expand=',
+        );
+        const api = createCardAPI();
+        setCardID(api, 'id');
+        return api;
+      };
+
+      it('should show the camera live, then open the recording once saved', async () => {
+        const api = setUp(5);
+        const view = { is: (name: string) => name === 'live', camera: 'camera.office' };
+        vi.mocked(api.getViewManager().getView).mockReturnValue(view as never);
+
+        const execution = new QueryStringManager(api).executeIfNecessary();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(api.getViewManager().setViewByParametersWithNewQuery).toHaveBeenCalledWith({
+          params: { view: 'live', camera: 'camera.office' },
+        });
+        // Other actions don't wait for the recording.
+        expect(api.getActionsManager().executeActions).toHaveBeenCalledWith({
+          actions: [expect.objectContaining({ advanced_camera_card_action: 'expand' })],
+        });
+        expect(
+          api.getViewManager().setViewByParametersWithExistingQuery,
+        ).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(14999);
+        expect(
+          api.getViewManager().setViewByParametersWithExistingQuery,
+        ).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        await execution;
+        expect(
+          api.getViewManager().setViewByParametersWithExistingQuery,
+        ).toHaveBeenCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ view: 'recording', camera: 'camera.office' }),
+          }),
+        );
+      });
+
+      it('should not open the recording if the user moved on', async () => {
+        const api = setUp(5);
+        const view = { is: (name: string) => name === 'clips', camera: 'camera.office' };
+        vi.mocked(api.getViewManager().getView).mockReturnValue(view as never);
+
+        const execution = new QueryStringManager(api).executeIfNecessary();
+        await vi.advanceTimersByTimeAsync(20000);
+        await execution;
+
+        expect(
+          api.getViewManager().setViewByParametersWithExistingQuery,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('should open an older recording straight away', async () => {
+        const api = setUp(25);
+        await new QueryStringManager(api).executeIfNecessary();
+
+        expect(api.getViewManager().setViewByParametersWithNewQuery).not.toHaveBeenCalled();
+        expect(
+          api.getViewManager().setViewByParametersWithExistingQuery,
+        ).toHaveBeenCalled();
+      });
+    });
+
     it('should ignore an invalid time', async () => {
       setQueryString('?advanced-camera-card-action.id.recording_at=soon');
       const api = createCardAPI();

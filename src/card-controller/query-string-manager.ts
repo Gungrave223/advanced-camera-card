@@ -9,6 +9,7 @@ import {
   createSubstreamOnAction,
   createViewAction,
 } from '../utils/action.js';
+import { Timer } from '../utils/timer.js';
 import { UnifiedQueryBuilder } from '../view/unified-query-builder.js';
 import type { CardQueryStringAPI } from './types';
 import { MergeContextViewModifier } from './view/modifiers/merge-context';
@@ -29,6 +30,15 @@ interface QueryStringViewIntent {
     recordingTime?: Date;
   };
   other?: AdvancedCameraCardCustomActionConfig[];
+}
+
+// Frigate saves recordings 5-12 s behind real time. A recording opened at a moment
+// it hasn't saved yet can't be placed, and the player starts at the beginning of
+// the hour instead, so a link to a moment this recent waits until it is saved.
+const RECORDING_SAVE_DELAY_MS = 20 * 1000;
+
+interface DelayedRecording {
+  recording: Promise<void>;
 }
 
 interface QueryStringParam {
@@ -60,14 +70,21 @@ export class QueryStringManager {
       this._shouldRun = false;
       const intent = this._calculateIntent();
       this._removeExecutedParams();
-      await this._executeViewRelated(intent);
+      const delayed = await this._executeViewRelated(intent);
       await this._executeNonViewRelated(intent);
+      await delayed?.recording;
     }
   };
 
-  private async _executeViewRelated(intent: QueryStringViewIntent): Promise<void> {
+  // Returns the opening of a recording that has to wait for Frigate to save it,
+  // so the other actions (such as `expand`) run without waiting for it. It is
+  // wrapped in an object, as an async function returning a promise would wait
+  // for it.
+  private async _executeViewRelated(
+    intent: QueryStringViewIntent,
+  ): Promise<DelayedRecording | null> {
     if (intent.view?.recordingTime) {
-      await this._openRecordingAtTime(
+      return await this._openRecordingAtTimeWhenSaved(
         intent.view.recordingTime,
         intent.view.camera ?? undefined,
       );
@@ -97,6 +114,38 @@ export class QueryStringManager {
         });
       }
     }
+    return null;
+  }
+
+  private async _openRecordingAtTimeWhenSaved(
+    time: Date,
+    camera?: string,
+  ): Promise<DelayedRecording | null> {
+    const wait = Math.min(
+      time.getTime() + RECORDING_SAVE_DELAY_MS - Date.now(),
+      RECORDING_SAVE_DELAY_MS,
+    );
+    if (wait <= 0) {
+      await this._openRecordingAtTime(time, camera);
+      return null;
+    }
+
+    // Show the camera live meanwhile, which is what the link is about anyway.
+    await this._api.getViewManager().setViewByParametersWithNewQuery({
+      params: { view: 'live', ...(camera && { camera }) },
+    });
+    return {
+      recording: new Promise<void>((resolve) => {
+        new Timer().start(wait / 1000, async () => {
+          // Don't pull the user back if they have moved on in the meantime.
+          const view = this._api.getViewManager().getView();
+          if (view?.is('live') && (!camera || view.camera === camera)) {
+            await this._openRecordingAtTime(time, camera);
+          }
+          resolve();
+        });
+      }),
+    };
   }
 
   private async _openRecordingAtTime(time: Date, camera?: string): Promise<void> {
