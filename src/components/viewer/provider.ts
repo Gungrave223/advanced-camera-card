@@ -21,6 +21,12 @@ import {
   getSignedURLErrorText,
   SignedURLController,
 } from '../../components-lib/signed-url-controller.js';
+import {
+  DoubleTapSeekController,
+  SEEK_STEP_SECONDS,
+  seekBy,
+  type SeekSide,
+} from '../../components-lib/viewer/double-tap-seek.js';
 import type { ZoomSettingsObserved } from '../../components-lib/zoom/types.js';
 import { handleZoomSettingsObservedEvent } from '../../components-lib/zoom/zoom-view-context.js';
 import type { CameraConfig } from '../../config/schema/cameras.js';
@@ -38,14 +44,18 @@ import viewerProviderStyle from '../../scss/viewer-provider.scss?inline';
 import '../icon.js';
 import './footage-time.js';
 
+import type { AdvancedCameraCardViewerSeekIndicator } from './seek-indicator.js';
+
+import './seek-indicator.js';
+
 import { localize } from '../../localize/localize.js';
 import type {
   MediaPlayer,
   MediaPlayerController,
   MediaPlayerElement,
 } from '../../types.js';
-import { classifyMimeType, type MimeTypeClassification } from '../../utils/mime-type.js';
 import { stopEventFromActivatingCardWideActions } from '../../utils/action.js';
+import { classifyMimeType, type MimeTypeClassification } from '../../utils/mime-type.js';
 import { togglePlayback } from '../../utils/playback.js';
 import { Timer } from '../../utils/timer.js';
 import { ViewItemClassifier } from '../../view/item-classifier.js';
@@ -95,6 +105,13 @@ export class AdvancedCameraCardViewerProvider extends LitElement implements Medi
   public forceSelected = false;
 
   private _refProvider: Ref<MediaPlayerElement> = createRef();
+  private _refSeekIndicator: Ref<AdvancedCameraCardViewerSeekIndicator> = createRef();
+
+  // Double tap the left / right of a video to skip back / ahead.
+  private _doubleTapSeek = new DoubleTapSeekController({
+    onSingleTap: () => void this._togglePlayback(),
+    onSeek: (side) => void this._seekBy(side),
+  });
 
   // Neighboring slides are also loaded, but only the visible one is playing.
   private _getPosition = async (): Promise<number | null> => {
@@ -177,6 +194,7 @@ export class AdvancedCameraCardViewerProvider extends LitElement implements Medi
 
   disconnectedCallback(): void {
     this._playbackIconTimer.stop();
+    this._doubleTapSeek.destroy();
     this.removeEventListener('click', this._tapHandler);
     this.removeEventListener('advanced-camera-card:media:play', this._playHandler);
     super.disconnectedCallback();
@@ -191,7 +209,27 @@ export class AdvancedCameraCardViewerProvider extends LitElement implements Medi
     });
   }
 
-  private _tapHandler = async (): Promise<void> => {
+  private _tapHandler = (ev: MouseEvent): void => {
+    if (!this._classifyMedia().isVideo) {
+      void this._togglePlayback();
+      return;
+    }
+    const rect = this.getBoundingClientRect();
+    this._doubleTapSeek.handleTap({
+      x: ev.clientX - rect.left,
+      y: ev.clientY - rect.top,
+      width: rect.width,
+    });
+  };
+
+  private async _seekBy(side: SeekSide): Promise<void> {
+    const seconds = side === 'left' ? -SEEK_STEP_SECONDS : SEEK_STEP_SECONDS;
+    if (await seekBy(await this.getMediaPlayerController(), seconds)) {
+      this._refSeekIndicator.value?.show(side, SEEK_STEP_SECONDS);
+    }
+  }
+
+  private _togglePlayback = async (): Promise<void> => {
     if (this.viewerConfig?.controls.tap_to_play_pause) {
       const controller = await this.getMediaPlayerController();
       await togglePlayback(controller);
@@ -399,6 +437,11 @@ export class AdvancedCameraCardViewerProvider extends LitElement implements Medi
         .showTime=${this.viewerConfig?.controls.footage_time ?? true}
         .showLabels=${this.viewerConfig?.controls.event_tags ?? false}
       ></advanced-camera-card-viewer-footage-time>
+      ${isVideo
+        ? html`<advanced-camera-card-viewer-seek-indicator
+            ${ref(this._refSeekIndicator)}
+          ></advanced-camera-card-viewer-seek-indicator>`
+        : ''}
       ${isVideo && this.viewerConfig?.controls.back_to_live
         ? html`<button
             class="back-to-live"
