@@ -1,5 +1,6 @@
 import screenfull from 'screenfull';
 
+import { isOwnFullscreen } from '../owner';
 import { FullscreenProviderBase } from '../provider';
 import type { FullscreenProvider } from '../types';
 
@@ -20,7 +21,12 @@ export class ScreenfullFullScreenProvider
   }
 
   public isInFullscreen(): boolean {
-    return screenfull.isEnabled && screenfull.isFullscreen;
+    // Only this card, not any fullscreen card on the same dashboard.
+    return (
+      screenfull.isEnabled &&
+      screenfull.isFullscreen &&
+      isOwnFullscreen(this._api.getCardElementManager().getElement())
+    );
   }
 
   public isSupported(): boolean {
