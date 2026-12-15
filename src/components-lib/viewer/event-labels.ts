@@ -107,10 +107,15 @@ export class EventLabelProvider {
     const queries = cameraManager.generateDefaultReviewQueries(cameraID, {
       start: sub(start, { minutes: REVIEWS_LOOKBACK_MINUTES }),
       end: endOfHour(time),
-      limit: REVIEWS_LIMIT,
     });
     try {
-      return (queries && (await cameraManager.executeMediaQueries(queries))) ?? [];
+      return (
+        (queries &&
+          (await cameraManager.executeMediaQueries(
+            queries.map((query) => ({ ...query, limit: REVIEWS_LIMIT })),
+          ))) ??
+        []
+      );
     } catch {
       return [];
     }

@@ -60,16 +60,18 @@ export class RecordingEventsController {
       return;
     }
 
-    const query = builder.buildReviewsQuery(new Set([cameraID]), {
-      limit: limit ?? EVENTS_LIMIT_DEFAULT,
-    });
+    const query = builder.buildReviewsQuery(new Set([cameraID]));
     if (!query) {
       return;
     }
 
     this._loading = true;
     try {
-      const events = await cameraManager.executeMediaQueries(query.getMediaQueries());
+      const events = await cameraManager.executeMediaQueries(
+        query
+          .getMediaQueries()
+          .map((mediaQuery) => ({ ...mediaQuery, limit: limit ?? EVENTS_LIMIT_DEFAULT })),
+      );
       this._cameraID = cameraID;
       this._query = query;
       this._events = events ?? [];

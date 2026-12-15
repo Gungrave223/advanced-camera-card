@@ -1,3 +1,6 @@
+import { ReactiveElement } from 'lit';
+import { assert, vi } from 'vitest';
+
 import type { ZoomSettingsObserved } from '../../src/components-lib/zoom/types';
 import type {
   AdvancedCameraCardSelect,
@@ -8,14 +11,17 @@ import type {
   RawAdvancedCameraCardConfig,
 } from '../../src/config/types';
 import type { Entity } from '../../src/ha/registry/entity/types';
+import type { FrontendLocaleData } from '../../src/ha/types';
 import type { MediaLoadedInfoEventDetail } from '../../src/types';
 import { createLogAction } from '../../src/utils/action';
 import { isRecord, isTruthy } from '../../src/utils/basic';
 import { fireAdvancedCameraCardEvent } from '../../src/utils/fire-advanced-camera-card-event';
+import { Timer } from '../../src/utils/timer';
 import { clickElement, deepQuery, deepQueryAll, holdElement } from './dom';
 import { FakeHASS, type FakeEntityOptions } from './fake-hass';
 import { createFixtureURL, SNAPSHOT_FIXTURE_FILENAME } from './fixtures';
-import type { MountedCard } from './mounted-card';
+import { defineHAElementStubs } from './ha-element-stubs';
+import type { EventLedger, MountedCard } from './mounted-card';
 
 export const CAMERA_ENTITY = 'camera.office';
 export const CAMERA_NAME = 'office';
@@ -67,6 +73,9 @@ export interface CameraHASSOptions {
 
   // The language Home Assistant is set to for translation tests.
   language?: string;
+
+  // The user's date and time settings, for tests that read a date or time.
+  locale?: FrontendLocaleData;
 }
 
 /**
@@ -86,6 +95,7 @@ export const createCameraHASS = (
       cameras.map((camera) => [camera.entityID, camera.registry]),
     ),
     ...(options?.language && { language: options.language }),
+    ...(options?.locale && { locale: options.locale }),
   });
 
 export interface GenericCameraHASSOptions extends CameraHASSOptions {
@@ -136,7 +146,7 @@ export const RESIZE_LOOP_CONSOLE_ERROR = /ResizeObserver loop completed/;
 
 /**
  * An automation that reports every time the card finishes initializing. A card
- * announces nothing else when it is ready to be acted on, and it initializes
+ * signals nothing else when it is ready to be acted on, and it initializes
  * again each time it returns to the page or Home Assistant comes back, so a
  * test that acts on a card too early sees nothing happen.
  */
@@ -145,7 +155,7 @@ export const createInitializedAutomation = (): RawAdvancedCameraCardConfig => ({
   actions: [createLogAction(CARD_INITIALIZED_MESSAGE.source)],
 });
 
-export const isMediaLoadedInfoEventDetail = (
+const isMediaLoadedInfoEventDetail = (
   detail: unknown,
 ): detail is MediaLoadedInfoEventDetail =>
   !!detail &&
@@ -153,6 +163,39 @@ export const isMediaLoadedInfoEventDetail = (
   'info' in detail &&
   'signal' in detail &&
   detail.signal instanceof AbortSignal;
+
+/**
+ * The loaded media an event ledger has recorded, in order.
+ */
+export const getMediaLoadedDetails = (
+  events: EventLedger,
+): MediaLoadedInfoEventDetail[] =>
+  events
+    .getEntries('advanced-camera-card:media:loaded')
+    .map((entry) => entry.detail)
+    .filter(isMediaLoadedInfoEventDetail);
+
+/**
+ * Wait for an element to be defined, then mount it. `setup` runs before the
+ * element is connected.
+ */
+export const waitThenMountElement = async <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  setup?: (element: HTMLElementTagNameMap[K]) => void,
+): Promise<HTMLElementTagNameMap[K]> => {
+  // An element that subclasses a Home Assistant element is defined only once
+  // the Home Assistant element exists.
+  defineHAElementStubs();
+  await customElements.whenDefined(tag);
+
+  const element = document.createElement(tag);
+  setup?.(element);
+  document.body.append(element);
+
+  assert(element instanceof ReactiveElement);
+  await element.updateComplete;
+  return element;
+};
 
 export const isZoomSettingsObserved = (
   detail: unknown,
@@ -264,11 +307,26 @@ export const getThumbnails = (root: ParentNode): HTMLElement[] =>
 export const getSelectedThumbnail = (root: ParentNode): HTMLElement | null =>
   deepQuery<HTMLElement>(root, 'advanced-camera-card-thumbnail.slide-selected');
 
-export const clickThumbnail = async (root: ParentNode, index: number): Promise<void> => {
-  const thumbnail = getThumbnails(root)[index];
+export const clickThumbnail = async (
+  card: MountedCard,
+  index: number,
+): Promise<void> => {
+  const thumbnail = getThumbnails(card.card)[index];
   if (!thumbnail) {
     throw new Error(`There is no thumbnail at index ${index} to click`);
   }
+
+  // A thumbnail only fetches its image once it is on screen.
+  thumbnail.scrollIntoView({ block: 'nearest' });
+
+  // The browser drops a click pressed on the loading placeholder and released
+  // on the image that replaced it. Instead, wait for the real thumbnail to
+  // load.
+  await card.waitForRender(
+    () => (deepQuery(thumbnail, '.skeleton') ? null : true),
+    `thumbnail ${index} to finish loading`,
+  );
+
   await clickElement(thumbnail);
 };
 
@@ -326,6 +384,33 @@ export const clickNextPreviousMedia = async (
   await clickElement(clickable);
 };
 
+// Enough wheel movement to drag the media viewer a whole media item along.
+const WHEEL_GESTURE_EVENTS = 10;
+const WHEEL_GESTURE_EVENT_DELTA = 100;
+
+/**
+ * Move the media viewer to the next or previous media with a mouse wheel
+ * gesture: a burst of wheel events over the carousel, which its wheel plugin
+ * turns into a drag of the slides.
+ */
+export const wheelNextPreviousMedia = (
+  root: ParentNode,
+  direction: 'next' | 'previous',
+): void => {
+  const carousel = deepQuery(root, 'advanced-camera-card-viewer-carousel');
+  const viewport = carousel ? deepQuery(carousel, '.embla__viewport') : null;
+  if (!viewport) {
+    throw new Error('The media viewer is showing no carousel');
+  }
+
+  const deltaY = (direction === 'next' ? 1 : -1) * WHEEL_GESTURE_EVENT_DELTA;
+  for (let i = 0; i < WHEEL_GESTURE_EVENTS; i++) {
+    viewport.dispatchEvent(
+      new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY }),
+    );
+  }
+};
+
 // Everything the status bar is displaying gets this class, whether it is a
 // string, an icon or an image.
 const STATUS_BAR_ITEM_SELECTOR = '.item';
@@ -350,3 +435,36 @@ export const getStatusBarStrings = (root: ParentNode): string[] =>
  */
 export const getStatusBarItem = (root: ParentNode, title: string): Element | null =>
   getStatusBarItems(root).find((item) => item.getAttribute('title') === title) ?? null;
+
+/**
+ * Wait until every pending promise callback has run: the browser runs a timer
+ * callback only once they all have.
+ *
+ * The `flushPromises` in `tests/test-utils.ts` waits on Node's
+ * `process.nextTick`, which the browser does not have.
+ */
+export const flushPromises = async (): Promise<void> => {
+  await new Promise<void>((resolve) => new Timer().start(0, resolve));
+};
+
+/**
+ * Record the configuration of every peer connection created from now on, until
+ * `vi.unstubAllGlobals()`.
+ *
+ * A peer connection with no reachable ICE server can fail, and be closed by its
+ * owner, as soon as it is created, so its configuration is captured on the way
+ * in rather than read back from the owner.
+ */
+export const captureRTCPeerConnectionConfigurations = (): RTCConfiguration[] => {
+  const configurations: RTCConfiguration[] = [];
+  vi.stubGlobal(
+    'RTCPeerConnection',
+    class extends RTCPeerConnection {
+      constructor(configuration?: RTCConfiguration) {
+        super(configuration);
+        configurations.push(configuration ?? {});
+      }
+    },
+  );
+  return configurations;
+};

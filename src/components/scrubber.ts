@@ -49,6 +49,8 @@ import {
 import scrubberStyle from '../scss/scrubber.scss?inline';
 import { stopEventFromActivatingCardWideActions } from '../utils/action';
 import { contentsChanged } from '../utils/basic';
+import { formatTime } from '../utils/date/localized';
+import { Timer } from '../utils/timer';
 
 import './icon.js';
 import './thumbnail/feature/thumbnail.js';
@@ -161,11 +163,11 @@ export class AdvancedCameraCardScrubber extends LitElement {
   private _drag: DragState | null = null;
   private _pinch: { distance: number; secondsPerPixel: number } | null = null;
   private _momentumFrame: number | null = null;
-  private _wheelTimer: number | null = null;
+  private _wheelTimer = new Timer();
   private _wheelMovedTime = false;
   private _frame: number | null = null;
-  private _liveTimer: number | null = null;
-  private _messageTimer: number | null = null;
+  private _liveTimer = new Timer();
+  private _messageTimer = new Timer();
 
   private _events: ScrubberEvent[] = [];
   private _layout: ScrubberLayoutItem[] = [];
@@ -180,8 +182,8 @@ export class AdvancedCameraCardScrubber extends LitElement {
   private _containerObserver = new ResizeObserver(() => this._updateFillHeight());
   private _mediaAspect: number | null = null;
 
-  private _relayoutTimer: number | null = null;
-  private _aspectTimer: number | null = null;
+  private _relayoutTimer = new Timer();
+  private _aspectTimer = new Timer();
   private _mediaLoadedHandler = (ev: CustomEvent<MediaLoadedInfoEventDetail>) => {
     this._applyNextPreviousVisibility();
     const info = ev.detail?.info;
@@ -197,14 +199,13 @@ export class AdvancedCameraCardScrubber extends LitElement {
     this._container = this.parentElement;
     // Until the video's shape is known, keep looking for it (it may already
     // be playing, or still loading).
-    this._aspectTimer = window.setInterval(() => {
-      if (this._mediaAspect && this._aspectTimer !== null) {
-        window.clearInterval(this._aspectTimer);
-        this._aspectTimer = null;
+    this._aspectTimer.startRepeated(1, () => {
+      if (this._mediaAspect) {
+        this._aspectTimer.stop();
         return;
       }
       this._updateFillHeight();
-    }, 1000);
+    });
     if (this._container) {
       this._containerObserver.observe(this._container);
       this._container.addEventListener(
@@ -212,12 +213,12 @@ export class AdvancedCameraCardScrubber extends LitElement {
         this._mediaLoadedHandler,
       );
     }
-    this._liveTimer = window.setInterval(() => {
+    this._liveTimer.startRepeated(1, () => {
       this._applyNextPreviousVisibility();
       if (this._followLive && !this._interacting) {
         this._requestFrame();
       }
-    }, 1000);
+    });
   }
 
   disconnectedCallback(): void {
@@ -236,9 +237,7 @@ export class AdvancedCameraCardScrubber extends LitElement {
       this._relayoutTimer,
       this._aspectTimer,
     ]) {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
+      timer.stop();
     }
     if (this._frame !== null) {
       cancelAnimationFrame(this._frame);
@@ -377,13 +376,9 @@ export class AdvancedCameraCardScrubber extends LitElement {
    * shrink) into the space it now has so the video is centered in it.
    */
   private _scheduleRelayout(): void {
-    if (this._relayoutTimer !== null) {
-      window.clearTimeout(this._relayoutTimer);
-    }
-    this._relayoutTimer = window.setTimeout(() => {
-      this._relayoutTimer = null;
+    this._relayoutTimer.start(RELAYOUT_DELAY_MS / 1000, () => {
       releaseMediaCarouselHeights(this._getMediaRoots());
-    }, RELAYOUT_DELAY_MS);
+    });
   }
 
   protected firstUpdated(): void {
@@ -458,13 +453,9 @@ export class AdvancedCameraCardScrubber extends LitElement {
 
   private _showMessage(message: string): void {
     this._message = message;
-    if (this._messageTimer !== null) {
-      window.clearTimeout(this._messageTimer);
-    }
-    this._messageTimer = window.setTimeout(() => {
+    this._messageTimer.start(2, () => {
       this._message = null;
-      this._messageTimer = null;
-    }, 2000);
+    });
   }
 
   private _getLocalPoint(ev: PointerEvent): { x: number; y: number } {
@@ -662,13 +653,9 @@ export class AdvancedCameraCardScrubber extends LitElement {
       this._wheelMovedTime = true;
     }
 
-    if (this._wheelTimer !== null) {
-      window.clearTimeout(this._wheelTimer);
-    }
-    this._wheelTimer = window.setTimeout(() => {
-      this._wheelTimer = null;
+    this._wheelTimer.start(WHEEL_SETTLE_MS / 1000, () => {
       void this._finishInteraction(this._wheelMovedTime);
-    }, WHEEL_SETTLE_MS);
+    });
   }
 
   private _handleLiveClick(ev: Event): void {
@@ -683,13 +670,9 @@ export class AdvancedCameraCardScrubber extends LitElement {
 
   // ---- Rendering ----------------------------------------------------------
 
+  // In the Home Assistant user's language and 12 / 24 hour setting.
   private _formatTime(time: number, seconds: boolean): string {
-    return new Date(time).toLocaleTimeString([], {
-      hour: 'numeric',
-      minute: '2-digit',
-      ...(seconds && { second: '2-digit' }),
-      hour12: !(this.timelineConfig?.format?.['24h'] ?? true),
-    });
+    return formatTime(new Date(time), { seconds });
   }
 
   private _formatDate(time: number): string {

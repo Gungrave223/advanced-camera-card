@@ -5,7 +5,6 @@ import type { FoldersExecutor } from '../../../src/card-controller/folders/execu
 import { FoldersManager } from '../../../src/card-controller/folders/manager';
 import type { FolderQuery } from '../../../src/card-controller/folders/types';
 import type { FolderConfigWithoutID } from '../../../src/config/schema/folders';
-import { ResolvedMediaCache } from '../../../src/ha/resolved-media';
 import { QuerySource } from '../../../src/query-source';
 import type { Endpoint } from '../../../src/types';
 import { ViewFolder } from '../../../src/view/item';
@@ -295,8 +294,6 @@ describe('FoldersManager', () => {
       const api = createCardAPI();
       const hass = createHASS();
       vi.mocked(api.getHASSManager().getHASS).mockReturnValue(hass);
-      const cache = new ResolvedMediaCache();
-      vi.mocked(api.getResolvedMediaCache).mockReturnValue(cache);
 
       const executor = mock<FoldersExecutor>();
       const item = new TestViewMedia();
@@ -305,9 +302,7 @@ describe('FoldersManager', () => {
 
       const manager = new FoldersManager(api, executor);
       expect(await manager.getDownloadPath(item)).toEqual(endpoint);
-      expect(executor.getDownloadPath).toHaveBeenCalledWith(hass, item, {
-        resolvedMediaCache: cache,
-      });
+      expect(executor.getDownloadPath).toHaveBeenCalledWith(hass, item);
     });
   });
 
@@ -324,6 +319,17 @@ describe('FoldersManager', () => {
       await manager.favorite(item, true);
       expect(executor.favorite).toHaveBeenCalledWith(hass, item, true);
     });
+  });
+
+  it('should get media seek time', () => {
+    const executor = mock<FoldersExecutor>();
+    executor.getMediaSeekTime.mockReturnValue(30);
+    const item = new TestViewMedia();
+    const target = new Date();
+
+    const manager = new FoldersManager(createCardAPI(), executor);
+    expect(manager.getMediaSeekTime(item, target)).toBe(30);
+    expect(executor.getMediaSeekTime).toHaveBeenCalledWith(item, target);
   });
 
   describe('areResultsFresh', () => {

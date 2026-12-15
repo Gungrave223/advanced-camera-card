@@ -1,3 +1,4 @@
+import { differenceInSeconds } from 'date-fns';
 import type { HassEntity } from 'home-assistant-js-websocket';
 import {
   html,
@@ -13,11 +14,13 @@ import { createRef, ref, type Ref } from 'lit/directives/ref.js';
 
 import { getCameraEntityFromConfig } from '../camera-manager/utils/camera-entity-from-config.js';
 import type { MediaUnavailableIssueReason } from '../card-controller/issues/issues/media-unavailable.js';
+import type { PreservedFrameManager } from '../card-controller/preserved-frame-manager.js';
 import { CachedValueController } from '../components-lib/cached-value-controller.js';
 import { MediaLoadedInfoSourceController } from '../components-lib/media-loaded-info-source-controller.js';
 import { FRAME_STALL_SECONDS } from '../components-lib/media-player/frame-stall-watchdog.js';
 import { ImageMediaPlayerController } from '../components-lib/media-player/image.js';
 import { createMediaNotification } from '../components-lib/notification/media.js';
+import { PreservedFrameDisplayController } from '../components-lib/preserved-frame-display-controller.js';
 import {
   getSignedURLErrorText,
   SignedURLController,
@@ -31,8 +34,13 @@ import type { HomeAssistant } from '../ha/types.js';
 import defaultImage from '../images/iris-screensaver.jpg';
 import { localize } from '../localize/localize.js';
 import imageUpdatingPlayerStyle from '../scss/image-updating-player.scss?inline';
-import type { MediaPlayer, MediaPlayerController } from '../types.js';
+import type {
+  MediaPlayer,
+  MediaPlayerController,
+  UnsubscribeCallback,
+} from '../types.js';
 import { contentsChanged } from '../utils/basic.js';
+import { sharedDocumentVisibility } from '../utils/document-visibility.js';
 import { fireAdvancedCameraCardEvent } from '../utils/fire-advanced-camera-card-event.js';
 import {
   createMediaLoadedInfo,
@@ -52,6 +60,9 @@ declare global {
 
 // See TOKEN_CHANGE_INTERVAL in https://github.com/home-assistant/core/blob/dev/homeassistant/components/camera/__init__.py .
 const HASS_REJECTION_CUTOFF_MS = 5 * 60 * 1000;
+
+// How long to wait on an image load to complete before making a new request.
+const IMAGE_LOAD_TIMEOUT_SECONDS = 10;
 
 const SCREENSAVER_URL = 'https://picsum.photos';
 const SCREENSAVER_REFRESH_SECONDS = 60;
@@ -107,6 +118,9 @@ export class AdvancedCameraCardImageUpdatingPlayer
   @property({ attribute: false })
   public cameraTitle?: string;
 
+  @property({ attribute: false })
+  public preservedFrameManager?: PreservedFrameManager;
+
   @property({ attribute: false, hasChanged: contentsChanged })
   public proxyConfig?: EnabledProxyConfig;
 
@@ -127,34 +141,49 @@ export class AdvancedCameraCardImageUpdatingPlayer
 
   // Whether the <img> currently holds the stock image swapped in by
   // `_forceSafeImage` rather than the intended media. The safe image load must
-  // not be announced as real media arriving, which may otherwise report a
-  // broken camera as healthy. Cleared on the next render, which restores the
+  // not be reported as loaded media, which may otherwise make a broken camera
+  // look healthy. Cleared on the next render, which restores the
   // real source.
   private _showingSafeImage = false;
 
-  private _cachedValueController = new CachedValueController(
-    this,
-    () => this._getEffectiveRefreshSeconds(),
-    () => this._getImageSource(),
-    () => dispatchMediaPlayEvent(this),
-    () => dispatchMediaPauseEvent(this),
-    // Clear image load errors on each timer tick so the next render retries
+  private _cachedValueController = new CachedValueController(this, {
+    getTimerSeconds: () => this._getEffectiveRefreshSeconds(),
+    calculateValue: () => this._getImageSource(),
+    onTimerStart: () => dispatchMediaPlayEvent(this),
+    onTimerStop: () => dispatchMediaPauseEvent(this),
+
+    // Clear image load errors on each timer refresh so the next render retries
     // the <img> -- but only for modes where the underlying URL genuinely
-    // changes between ticks (camera/entity snapshots). For mode: url, the
+    // changes between refreshes (camera/entity snapshots). For mode: url, the
     // same static URL will fail the same way every time, so clearing the
     // error just causes a visible flicker (notification → blank <img> →
     // notification) every refresh_seconds. URL-mode retries are driven by
-    // mediaEpoch (user-initiated or auto-retry) instead.
-    () => {
+    // the `mediaRetry` epoch (user-initiated or auto-retry) instead.
+    onTimerRefresh: () => {
       const mode = resolveImageMode({
         imageConfig: this.imageConfig,
         cameraConfig: this.cameraConfig,
       });
+
+      // The default embedded image is never newer than a preserved frame.
+      if (mode !== 'default') {
+        this._preservedFrameDisplayController.dismiss();
+      }
       if (mode !== 'url') {
         this._imageLoadError = false;
       }
     },
-  );
+
+    shouldSkipTimerRefresh: (): boolean => {
+      // Don't refresh the image while a prior load is still loading.
+      const updateTime = this._cachedValueController.getUpdateTime();
+      return (
+        this._refImage.value?.complete === false &&
+        !!updateTime &&
+        differenceInSeconds(new Date(), updateTime) < IMAGE_LOAD_TIMEOUT_SECONDS
+      );
+    },
+  });
 
   private _signedURLController = new SignedURLController(
     this,
@@ -169,10 +198,22 @@ export class AdvancedCameraCardImageUpdatingPlayer
     },
   );
 
-  private _boundVisibilityHandler = this._visibilityHandler.bind(this);
+  private _preservedFrameDisplayController = new PreservedFrameDisplayController(this, {
+    getCameraID: () => this.targetID ?? null,
+    getManager: () => this.preservedFrameManager ?? null,
+    getShownURL: () => this._cachedValueController.getValue(),
+
+    // The next update works the image source out again.
+    onShownFrameOutdated: () => {
+      this._cachedValueController.clearValue();
+      this.requestUpdate();
+    },
+  });
+
+  private _unsubscribeDocumentVisibility: UnsubscribeCallback | null = null;
 
   // A poll-refreshed snapshot: the cached-value timer is the pausable update
-  // loop, and its cached URL is the screenshot.
+  // loop, and its cached URL is the source URL.
   private _mediaPlayerController = new ImageMediaPlayerController(
     this,
     () => this._refImage.value ?? null,
@@ -182,12 +223,15 @@ export class AdvancedCameraCardImageUpdatingPlayer
         stop: () => this._cachedValueController.stopTimer(),
         isRunning: () => this._cachedValueController.hasTimer(),
       },
-      screenshotProvider: async () => this._cachedValueController.getValue(),
+      getSourceURL: () => this._cachedValueController.getValue(),
       livenessOptions: {
         // Frames are only due while the refresh timer runs. A snapshot with
-        // refreshing switched off shows one picture forever, which is the
-        // configured behavior and never a stall.
-        isFrameExpected: () => this._cachedValueController.hasTimer(),
+        // refreshing switched off shows one picture forever, as does a
+        // preserved frame until it is too old, which is the configured behavior
+        // and never a stall.
+        isFrameExpected: () =>
+          this._cachedValueController.hasTimer() &&
+          !this._preservedFrameDisplayController.isShowingPreservedFrame(),
 
         // Allow a whole refresh interval to pass, plus the standard window, so
         // one slow fetch is not mistaken for a stopped camera.
@@ -211,7 +255,7 @@ export class AdvancedCameraCardImageUpdatingPlayer
    * @returns `true` if the element should be updated.
    */
   protected shouldUpdate(changedProps: PropertyValues): boolean {
-    if (!this.isConnected || !this.hass || document.visibilityState !== 'visible') {
+    if (!this.isConnected || !this.hass || !sharedDocumentVisibility.isVisible()) {
       return false;
     }
 
@@ -315,7 +359,9 @@ export class AdvancedCameraCardImageUpdatingPlayer
    */
   connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener('visibilitychange', this._boundVisibilityHandler);
+    this._unsubscribeDocumentVisibility = sharedDocumentVisibility.subscribe((visible) =>
+      this._visibilityHandler(visible),
+    );
     this._cachedValueController?.startTimer();
   }
 
@@ -325,7 +371,8 @@ export class AdvancedCameraCardImageUpdatingPlayer
   disconnectedCallback(): void {
     this._cachedValueController?.stopTimer();
     this._imageLoadError = false;
-    document.removeEventListener('visibilitychange', this._boundVisibilityHandler);
+    this._unsubscribeDocumentVisibility?.();
+    this._unsubscribeDocumentVisibility = null;
     super.disconnectedCallback();
   }
 
@@ -342,11 +389,11 @@ export class AdvancedCameraCardImageUpdatingPlayer
   /**
    * Handle document visibility changes.
    */
-  private _visibilityHandler(): void {
+  private _visibilityHandler(visible: boolean): void {
     if (!this._refImage.value) {
       return;
     }
-    if (document.visibilityState === 'hidden') {
+    if (!visible) {
       // Set the image to default when the document is hidden. This is to avoid
       // some browsers (e.g. Firefox) eagerly re-loading the old image when the
       // document regains visibility -- for some images (e.g. camera mode) the
@@ -420,6 +467,11 @@ export class AdvancedCameraCardImageUpdatingPlayer
   }
 
   private _getImageSource(): string {
+    const preservedFrame = this._preservedFrameDisplayController.getPreservedFrame();
+    if (preservedFrame) {
+      return preservedFrame.url;
+    }
+
     const mode = resolveImageMode({
       imageConfig: this.imageConfig,
       cameraConfig: this.cameraConfig,

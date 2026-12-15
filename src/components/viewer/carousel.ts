@@ -12,6 +12,7 @@ import { keyed } from 'lit/directives/keyed.js';
 import { createRef, ref, type Ref } from 'lit/directives/ref.js';
 
 import type { CameraManager } from '../../camera-manager/manager.js';
+import type { ViewItemManager } from '../../card-controller/view/item-manager.js';
 import { RemoveContextPropertyViewModifier } from '../../card-controller/view/modifiers/remove-context-property.js';
 import type { ViewManagerEpoch } from '../../card-controller/view/types.js';
 import { resolveAutoHideState } from '../../components-lib/auto-hide.js';
@@ -21,7 +22,6 @@ import { MediaLoadedInfoSinkController } from '../../components-lib/media-loaded
 import type { TransitionEffect } from '../../config/schema/common/transition-effect.js';
 import { configDefaults, type CardWideConfig } from '../../config/schema/types.js';
 import type { ViewerConfig } from '../../config/schema/viewer.js';
-import type { ResolvedMediaCache } from '../../ha/resolved-media.js';
 import type { HomeAssistant } from '../../ha/types.js';
 import { localize } from '../../localize/localize.js';
 
@@ -76,13 +76,13 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
   public viewerConfig?: ViewerConfig;
 
   @property({ attribute: false })
-  public resolvedMediaCache?: ResolvedMediaCache;
-
-  @property({ attribute: false })
   public cardWideConfig?: CardWideConfig;
 
   @property({ attribute: false })
   public cameraManager?: CameraManager;
+
+  @property({ attribute: false })
+  public viewItemManager?: ViewItemManager;
 
   @property({ attribute: false })
   public showControls = true;
@@ -276,14 +276,17 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
       // item or the media changes.
       if (oldSelectedItem !== newSelectedItem || resetMedia) {
         const newSelected =
-          this._media?.findIndex((item) => item === newSelectedItem) ?? null;
+          this._media?.findIndex((item) => item === newSelectedItem) ?? -1;
 
         // If there's no selected item, just choose the last (most recent one) to
         // avoid rendering a blank. This could happen if the selected item was a
         // folder.
         this._selected =
-          newSelected ??
-          (this._media && this._media.length ? this._media.length - 1 : null);
+          newSelected >= 0
+            ? newSelected
+            : this._media?.length
+              ? this._media.length - 1
+              : null;
       }
     }
   }
@@ -466,7 +469,7 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     }
 
     const seekTime =
-      (await this.cameraManager?.getMediaSeekTime(selectedMedia, seek.time)) ?? null;
+      (await this.viewItemManager?.getMediaSeekTime(selectedMedia, seek.time)) ?? null;
 
     if (seekTime !== null) {
       void mediaPlayerController.seek?.(seekTime);
@@ -483,7 +486,7 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     }
 
     const mediaID = media.getID();
-    const mediaEpoch = mediaID ? view.context?.mediaEpoch?.[mediaID] ?? 0 : 0;
+    const mediaEpoch = mediaID ? view.context?.mediaRetry?.[mediaID]?.epoch ?? 0 : 0;
 
     return html` <div class="embla__slide">
       ${keyed(
@@ -493,9 +496,9 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
           .viewManagerEpoch=${this.viewManagerEpoch}
           .media=${media}
           .viewerConfig=${this.viewerConfig}
-          .resolvedMediaCache=${this.resolvedMediaCache}
           .cameraManager=${this.cameraManager}
           .cardWideConfig=${this.cardWideConfig}
+          .viewItemManager=${this.viewItemManager}
           .forceSelected=${isSelected}
         ></advanced-camera-card-viewer-provider>`,
       )}

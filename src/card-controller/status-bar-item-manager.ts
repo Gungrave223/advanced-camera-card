@@ -3,10 +3,13 @@ import { isEqual } from 'lodash-es';
 import type { CameraManager } from '../camera-manager/manager';
 import type { StatusBarItem } from '../config/schema/actions/types';
 import type { StatusBarConfig } from '../config/schema/status-bar';
+import { localize } from '../localize/localize';
 import type { MediaLoadedInfo } from '../types';
 import { createNotificationAction } from '../utils/action';
+import { formatDateTime } from '../utils/date/localized';
+import type { PreservedFrame } from '../utils/preserved-frame-store';
 import type { View } from '../view/view';
-import type { KeyedIssueDescription } from './issues/types';
+import type { IssueDescription, KeyedIssueDescription } from './issues/types';
 import type { CardStatusBarAPI } from './types';
 
 const RESOLUTION_TOLERANCE_PCT = 0.01;
@@ -45,6 +48,9 @@ export class StatusBarItemManager {
     view?: View | null;
     mediaLoadedInfo?: MediaLoadedInfo | null;
     issues?: KeyedIssueDescription[] | null;
+
+    // The preserved frame the view's camera is showing, if any.
+    preservedFrame?: PreservedFrame | null;
   }): StatusBarItem[] {
     const cameraMetadata = options?.view?.camera
       ? options?.cameraManager?.getCameraMetadata(options.view.camera)
@@ -59,6 +65,8 @@ export class StatusBarItemManager {
       : options?.view?.isViewerView()
         ? selectedResult?.getTitle() ?? null
         : null;
+    const isTitleShown = !!title && options?.statusConfig?.items.title.enabled !== false;
+    const issueTitle = isTitleShown ? null : this._getIssueTitle(options?.issues);
     const resolution = options?.mediaLoadedInfo
       ? this._calculateResolution(options?.mediaLoadedInfo)
       : null;
@@ -86,6 +94,35 @@ export class StatusBarItemManager {
               expand: true,
               sufficient: true,
               ...options?.statusConfig?.items.title,
+            },
+          ]
+        : []),
+
+      ...(issueTitle
+        ? [
+            {
+              type: 'custom:advanced-camera-card-status-bar-string' as const,
+              string: localize('issues.error_title', '{title}', issueTitle.heading),
+              expand: true,
+              actions: {
+                tap_action: createNotificationAction(issueTitle.issue.notification),
+              },
+              ...options?.statusConfig?.items.issues,
+            },
+          ]
+        : []),
+
+      ...(options?.preservedFrame
+        ? [
+            {
+              type: 'custom:advanced-camera-card-status-bar-icon' as const,
+              icon: 'mdi:clock-alert',
+              ...options?.statusConfig?.items.preserved_frame,
+            },
+            {
+              type: 'custom:advanced-camera-card-status-bar-string' as const,
+              string: formatDateTime(options.preservedFrame.date),
+              ...options?.statusConfig?.items.preserved_frame,
             },
           ]
         : []),
@@ -142,6 +179,19 @@ export class StatusBarItemManager {
           }))),
       ...this._dynamicItems,
     ];
+  }
+
+  private _getIssueTitle(
+    issues?: KeyedIssueDescription[] | null,
+  ): { issue: IssueDescription; heading: string } | null {
+    // Only a high severity issue takes the title's place, so that a lower
+    // severity issue (e.g. an available upgrade) stays an icon.
+    for (const { issue } of issues ?? []) {
+      if (issue.severity === 'high' && issue.notification.heading?.text) {
+        return { issue, heading: issue.notification.heading.text };
+      }
+    }
+    return null;
   }
 
   private _matchesWidthHeight(

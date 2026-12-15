@@ -36,7 +36,8 @@ import {
 } from '../../../src/camera-manager/types';
 import type { CameraConfig } from '../../../src/config/schema/cameras';
 import type { RawAdvancedCameraCardConfig } from '../../../src/config/types';
-import { QuerySource } from '../../../src/query-source';
+import { QUERY_LIMIT_DEFAULT } from '../../../src/const';
+import { QuerySource, type Limited, type SortKey } from '../../../src/query-source';
 import type { Severity } from '../../../src/severity';
 import { ViewMedia, ViewMediaType } from '../../../src/view/item';
 import { createCameraConfig } from '../../config/test-utils';
@@ -463,13 +464,13 @@ describe('FrigateCameraManagerEngine', () => {
       const queries = engine.generateDefaultEventQuery(store, new Set(['camera-1']), {
         start,
         end,
-        limit: 10,
+        favorite: true,
       });
 
       assert(queries);
       expect(queries[0].start).toEqual(start);
       expect(queries[0].end).toEqual(end);
-      expect(queries[0].limit).toBe(10);
+      expect(queries[0].favorite).toBe(true);
     });
 
     it('should batch cameras with shared zones in event query', () => {
@@ -741,6 +742,15 @@ describe('FrigateCameraManagerEngine', () => {
     });
   });
 
+  const cursor: SortKey = {
+    startTime: new Date('2023-01-01T10:00:00.400Z'),
+    isFolder: false,
+    id: 'cursor',
+  };
+  const undatedCursor: SortKey = { ...cursor, startTime: null };
+
+  const cursorSecond = Math.floor(Date.parse('2023-01-01T10:00:00Z') / 1000);
+
   describe('getEvents', () => {
     it('should return null for unsupported filters', async () => {
       const result = await createEngine().getEvents(createHASS(), createStore(), {
@@ -775,6 +785,22 @@ describe('FrigateCameraManagerEngine', () => {
       expect(queryResult.cached).toBe(false);
     });
 
+    it('should ask Frigate for the default number of events without a limit', async () => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+      vi.mocked(getEvents).mockResolvedValue([]);
+
+      await createEngine().getEvents(createHASS(), store, {
+        type: QueryType.Event,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+      });
+
+      expect(vi.mocked(getEvents).mock.calls[0][1]?.limit).toBe(QUERY_LIMIT_DEFAULT);
+    });
+
     it('should pass query parameters to native query', async () => {
       const hass = createHASS();
       const config = createCameraConfig({
@@ -806,12 +832,164 @@ describe('FrigateCameraManagerEngine', () => {
         labels: ['person'],
         zones: ['front_yard'],
         sub_labels: ['john'],
-        after: Math.floor(start.getTime() / 1000),
-        before: Math.floor(end.getTime() / 1000),
+
+        // Frigate leaves out media at either bound, so the engine widens each
+        // whole-second bound by a second.
+        after: Math.floor(start.getTime() / 1000) - 1,
+        before: Math.floor(end.getTime() / 1000) + 1,
         limit: 5,
         has_clip: true,
         has_snapshot: true,
         favorites: true,
+      });
+    });
+
+    it.each([
+      ['newest' as const, undefined, undefined],
+      ['oldest' as const, 'oldest-first' as const, 'date_asc'],
+    ])('should ask Frigate for the %s events', async (_name, order, sort) => {
+      const hass = createHASS();
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+      vi.mocked(getEvents).mockResolvedValue([]);
+
+      await createEngine().getEvents(hass, store, {
+        type: QueryType.Event,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+        limit: 5,
+        order,
+      });
+
+      expect(vi.mocked(getEvents).mock.calls[0][1]?.sort).toBe(sort);
+    });
+
+    it.each([
+      ['newest-first' as const, { before: cursorSecond + 1 }],
+      ['oldest-first' as const, { after: cursorSecond }],
+    ])(
+      "should ask Frigate for the events from the cursor's second onward, %s",
+      async (order, bound) => {
+        const hass = createHASS();
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        const store = createStore([{ cameraID: 'camera-1', config }]);
+        vi.mocked(getEvents).mockResolvedValue([]);
+
+        await createEngine().getEvents(hass, store, {
+          type: QueryType.Event,
+          source: QuerySource.Camera,
+          cameraIDs: new Set(['camera-1']),
+          limit: 5,
+          order,
+          cursor,
+        });
+
+        expect(getEvents).toHaveBeenCalledWith(hass, expect.objectContaining(bound));
+      },
+    );
+
+    it('should not ask Frigate for events older than a cursor without a start time', async () => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+
+      expect(
+        await createEngine().getEvents(createHASS(), store, {
+          type: QueryType.Event,
+          source: QuerySource.Camera,
+          cameraIDs: new Set(['camera-1']),
+          limit: 5,
+          order: 'newest-first',
+          cursor: undatedCursor,
+        }),
+      ).toBeNull();
+      expect(getEvents).not.toHaveBeenCalled();
+    });
+
+    describe('after a cursor', () => {
+      const createEvent = (id: string, secondsAfterCursorSecond: number) =>
+        createFrigateEvent({
+          id,
+          camera: 'camera-1',
+          start_time: cursorSecond + secondsAfterCursorSecond,
+        });
+
+      // The cursor starts 0.4 seconds into its second.
+      const cursorEvent = createEvent('cursor', 0.4);
+      const sameSecondOlder = createEvent('same-second-older', 0.2);
+      const sameSecondNewer = createEvent('same-second-newer', 0.7);
+      const older = createEvent('older', -60);
+      const newer = createEvent('newer', 60);
+
+      const getResultAfterCursor = async (
+        query: Partial<Limited<EventQuery>>,
+      ): Promise<FrigateEventQueryResults> => {
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        const result = await createEngine().getEvents(
+          createHASS(),
+          createStore([{ cameraID: 'camera-1', config }]),
+          {
+            type: QueryType.Event,
+            source: QuerySource.Camera,
+            cameraIDs: new Set(['camera-1']),
+            cursor,
+            ...query,
+          },
+        );
+        const queryResult = result ? [...result.values()][0] : null;
+        assert(
+          queryResult &&
+            FrigateQueryResultsClassifier.isFrigateEventQueryResults(queryResult),
+        );
+        return queryResult;
+      };
+
+      const getRequestedLimits = (): (number | undefined)[] =>
+        vi.mocked(getEvents).mock.calls.map(([, query]) => query?.limit);
+
+      it.each([
+        [
+          'newest-first by default',
+          undefined,
+          [sameSecondNewer, cursorEvent, sameSecondOlder, older],
+          [sameSecondOlder, older],
+        ],
+        [
+          'oldest-first',
+          'oldest-first' as const,
+          [sameSecondOlder, cursorEvent, sameSecondNewer, newer],
+          [sameSecondNewer, newer],
+        ],
+      ])(
+        'should return only the events after the cursor, %s',
+        async (_name, order, events, expected) => {
+          vi.mocked(getEvents).mockResolvedValue(events);
+
+          const result = await getResultAfterCursor({ limit: 5, order });
+
+          expect(result.events).toEqual(expected);
+        },
+      );
+
+      it('should ask Frigate for 20 more events than the limit', async () => {
+        vi.mocked(getEvents).mockResolvedValue([]);
+
+        await getResultAfterCursor({ limit: 2 });
+        expect(getRequestedLimits()).toEqual([22]);
+      });
+
+      it('should ask Frigate for 20 more events than the default limit without a limit', async () => {
+        vi.mocked(getEvents).mockResolvedValue([]);
+
+        await getResultAfterCursor({});
+        expect(getRequestedLimits()).toEqual([QUERY_LIMIT_DEFAULT + 20]);
       });
     });
 
@@ -848,7 +1026,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(queryResult.cached).toBe(true);
     });
 
-    it('should skip cache when useCache is false', async () => {
+    it('should skip cache when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -873,7 +1051,7 @@ describe('FrigateCameraManagerEngine', () => {
           source: QuerySource.Camera,
           cameraIDs: new Set(['camera-1']),
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
       expect(getEvents).toHaveBeenCalledTimes(2);
@@ -990,7 +1168,7 @@ describe('FrigateCameraManagerEngine', () => {
       );
     });
 
-    it('should skip event cache write when useCache is false', async () => {
+    it('should cache events fetched when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -1009,7 +1187,7 @@ describe('FrigateCameraManagerEngine', () => {
           source: QuerySource.Camera,
           cameraIDs: new Set(['camera-1']),
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
       await engine.getEvents(hass, store, {
@@ -1018,7 +1196,7 @@ describe('FrigateCameraManagerEngine', () => {
         cameraIDs: new Set(['camera-1']),
       });
 
-      expect(getEvents).toHaveBeenCalledTimes(2);
+      expect(getEvents).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1093,6 +1271,72 @@ describe('FrigateCameraManagerEngine', () => {
         expect.objectContaining({ severity: 'alert' }),
       );
     });
+
+    it.each([
+      ['newest' as const, undefined, undefined, 5],
+      ['oldest' as const, 'oldest-first' as const, 'date_asc', QUERY_LIMIT_DEFAULT],
+    ])('should ask Frigate for the %s reviews', async (_name, order, sort, limit) => {
+      const hass = createHASS();
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+      vi.mocked(getReviews).mockResolvedValue([]);
+
+      await createEngine().getReviews(hass, store, {
+        type: QueryType.Review,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+        limit: 5,
+        order,
+      });
+
+      const nativeQuery = vi.mocked(getReviews).mock.calls[0][1];
+      expect(nativeQuery.sort).toBe(sort);
+      expect(nativeQuery.limit).toBe(limit);
+    });
+
+    it.each([
+      ['with a cursor', cursor, ['plus-1', 'plus-2']],
+      ['without a cursor', undefined, ['before-cursor', 'plus-1']],
+    ])(
+      'should return the oldest reviews of an oldest-first query %s when Frigate returns the newest first',
+      async (_name, queryCursor, expectedIDs) => {
+        const createReview = (id: string, secondsAfterCursorSecond: number) =>
+          createFrigateReview({
+            id,
+            camera: 'camera-1',
+            start_time: cursorSecond + secondsAfterCursorSecond,
+          });
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        vi.mocked(getReviews).mockResolvedValue([
+          createReview('plus-3', 3),
+          createReview('plus-2', 2),
+          createReview('plus-1', 1),
+          createReview('before-cursor', 0.1),
+        ]);
+
+        const result = await createEngine().getReviews(
+          createHASS(),
+          createStore([{ cameraID: 'camera-1', config }]),
+          {
+            type: QueryType.Review,
+            source: QuerySource.Camera,
+            cameraIDs: new Set(['camera-1']),
+            limit: 2,
+            order: 'oldest-first',
+            cursor: queryCursor,
+          },
+        );
+
+        assert(result);
+        const queryResult = [...result.values()][0];
+        assert(FrigateQueryResultsClassifier.isFrigateReviewQueryResults(queryResult));
+        expect(queryResult.reviews.map((review) => review.id)).toEqual(expectedIDs);
+      },
+    );
 
     it('should ignore low severity', async () => {
       const config = createCameraConfig({
@@ -1233,13 +1477,174 @@ describe('FrigateCameraManagerEngine', () => {
         cameras: ['camera-1'],
         labels: ['person'],
         zones: ['zone1'],
-        after: Math.floor(start.getTime() / 1000),
-        before: Math.floor(end.getTime() / 1000),
+
+        // Frigate leaves out media at either bound, so the engine widens each
+        // whole-second bound by a second.
+        after: Math.floor(start.getTime() / 1000) - 1,
+        before: Math.floor(end.getTime() / 1000) + 1,
         limit: 5,
         severity: 'alert',
         reviewed: false,
       });
     });
+
+    it.each([
+      ['no start', undefined],
+      ['a start at the epoch', new Date(0)],
+    ])(
+      'should request reviews from the earliest nonzero time with %s',
+      async (_name: string, start?: Date) => {
+        const hass = createHASS();
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        const store = createStore([{ cameraID: 'camera-1', config }]);
+
+        vi.mocked(getReviews).mockResolvedValue([]);
+
+        await createEngine().getReviews(hass, store, {
+          type: QueryType.Review,
+          source: QuerySource.Camera,
+          cameraIDs: new Set(['camera-1']),
+          start,
+        });
+
+        expect(getReviews).toHaveBeenCalledWith(
+          hass,
+          expect.objectContaining({ after: 1 }),
+        );
+      },
+    );
+
+    it.each([
+      ['newest-first' as const, { before: cursorSecond + 1 }],
+      ['oldest-first' as const, { after: cursorSecond }],
+    ])(
+      "should ask Frigate for the reviews from the cursor's second onward, %s",
+      async (order, bound) => {
+        const hass = createHASS();
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        const store = createStore([{ cameraID: 'camera-1', config }]);
+        vi.mocked(getReviews).mockResolvedValue([]);
+
+        await createEngine().getReviews(hass, store, {
+          type: QueryType.Review,
+          source: QuerySource.Camera,
+          cameraIDs: new Set(['camera-1']),
+          limit: 5,
+          order,
+          cursor,
+        });
+
+        expect(getReviews).toHaveBeenCalledWith(hass, expect.objectContaining(bound));
+      },
+    );
+
+    it('should not ask Frigate for reviews older than a cursor without a start time', async () => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+
+      expect(
+        await createEngine().getReviews(createHASS(), store, {
+          type: QueryType.Review,
+          source: QuerySource.Camera,
+          cameraIDs: new Set(['camera-1']),
+          limit: 5,
+          order: 'newest-first',
+          cursor: undatedCursor,
+        }),
+      ).toBeNull();
+      expect(getReviews).not.toHaveBeenCalled();
+    });
+
+    it('should fetch 20 more reviews than the limit, and return only those after the cursor', async () => {
+      const hass = createHASS();
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+      const cursorReview = createFrigateReview({
+        id: 'cursor',
+        camera: 'camera-1',
+        start_time: cursorSecond + 0.4,
+      });
+      const olderReview = createFrigateReview({
+        id: 'older',
+        camera: 'camera-1',
+        start_time: cursorSecond - 60,
+      });
+      vi.mocked(getReviews).mockResolvedValue([cursorReview, olderReview]);
+
+      const result = await createEngine().getReviews(hass, store, {
+        type: QueryType.Review,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+        limit: 5,
+        order: 'newest-first',
+        cursor,
+      });
+
+      assert(result);
+      const queryResult = [...result.values()][0];
+      assert(FrigateQueryResultsClassifier.isFrigateReviewQueryResults(queryResult));
+      expect(queryResult.reviews).toEqual([olderReview]);
+      expect(getReviews).toHaveBeenCalledWith(
+        hass,
+        expect.objectContaining({ limit: 25 }),
+      );
+    });
+
+    it.each([
+      // Offsets are seconds from the cursor's second: the cursor starts at 0.4.
+      ['newest-first' as const, [0.7, 0.9], -30, -60],
+      ['oldest-first' as const, [0.1, 0.2], 30, 60],
+    ])(
+      'should return the reviews of every severity that are after the cursor, %s',
+      async (order, notAfterCursor, nearer, further) => {
+        const createReview = (id: string, secondsAfterCursorSecond: number) =>
+          createFrigateReview({
+            id,
+            camera: 'camera-1',
+            start_time: cursorSecond + secondsAfterCursorSecond,
+          });
+        const config = createCameraConfig({
+          frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+        });
+        const nearerReview = createReview('nearer', nearer);
+        const furtherReview = createReview('further', further);
+
+        // Each response holds a single review after the cursor.
+        vi.mocked(getReviews).mockImplementation(async (_hass, query) => [
+          ...notAfterCursor.map((offset) =>
+            createReview(`${query?.severity}-${offset}`, offset),
+          ),
+          query?.severity === 'alert' ? furtherReview : nearerReview,
+        ]);
+
+        const result = await createEngine().getReviews(
+          createHASS(),
+          createStore([{ cameraID: 'camera-1', config }]),
+          {
+            type: QueryType.Review,
+            source: QuerySource.Camera,
+            cameraIDs: new Set(['camera-1']),
+            severity: new Set<Severity>(['high', 'medium']),
+            limit: 2,
+            order,
+            cursor,
+          },
+        );
+
+        assert(result);
+        const queryResult = [...result.values()][0];
+        assert(FrigateQueryResultsClassifier.isFrigateReviewQueryResults(queryResult));
+        expect(queryResult.reviews).toEqual([furtherReview, nearerReview]);
+      },
+    );
 
     it('should return null when no cameras map to instances', async () => {
       const config = createCameraConfig({
@@ -1256,7 +1661,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(result).toBeNull();
     });
 
-    it('should skip review cache write when useCache is false', async () => {
+    it('should cache reviews fetched when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -1275,17 +1680,16 @@ describe('FrigateCameraManagerEngine', () => {
           source: QuerySource.Camera,
           cameraIDs: new Set(['camera-1']),
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
-      // Second call should still hit the API since cache was not populated.
       await engine.getReviews(hass, store, {
         type: QueryType.Review,
         source: QuerySource.Camera,
         cameraIDs: new Set(['camera-1']),
       });
 
-      expect(getReviews).toHaveBeenCalledTimes(2);
+      expect(getReviews).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1452,7 +1856,10 @@ describe('FrigateCameraManagerEngine', () => {
       expect(queryResult.recordings).toHaveLength(1);
     });
 
-    it('should limit recordings', async () => {
+    it.each([
+      ['newest' as const, undefined, [14, 20]],
+      ['oldest' as const, 'oldest-first' as const, [10, 14]],
+    ])('should keep the %s recordings within the limit', async (_name, order, hours) => {
       const config = createCameraConfig({
         frigate: { camera_name: 'camera-1', client_id: 'client-1' },
       });
@@ -1475,12 +1882,82 @@ describe('FrigateCameraManagerEngine', () => {
         source: QuerySource.Camera,
         cameraIDs: new Set(['camera-1']),
         limit: 2,
+        order,
       });
 
       assert(result);
       const queryResult = [...result.values()][0];
       assert(FrigateQueryResultsClassifier.isFrigateRecordingQueryResults(queryResult));
-      expect(queryResult.recordings).toHaveLength(2);
+      expect(
+        queryResult.recordings
+          .map((recording) => recording.startTime.getHours())
+          .sort((a, b) => a - b),
+      ).toEqual(hours);
+    });
+
+    it.each([
+      ['newest-first' as const, [10, 14]],
+      ['oldest-first' as const, [20]],
+    ])('should keep only the recordings after the cursor, %s', async (order, hours) => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+
+      vi.mocked(getRecordingsSummary).mockResolvedValue([
+        {
+          day: '2026-03-14',
+          events: 6,
+          hours: [
+            { hour: 10, duration: 3600, events: 2 },
+            { hour: 14, duration: 3600, events: 2 },
+            { hour: 20, duration: 3600, events: 2 },
+          ],
+        },
+      ]);
+
+      const result = await createEngine().getRecordings(createHASS(), store, {
+        type: QueryType.Recording,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+        order,
+        cursor: { ...cursor, startTime: new Date(2026, 2, 14, 14, 30, 0) },
+      });
+
+      assert(result);
+      const queryResult = [...result.values()][0];
+      assert(FrigateQueryResultsClassifier.isFrigateRecordingQueryResults(queryResult));
+      expect(
+        queryResult.recordings
+          .map((recording) => recording.startTime.getHours())
+          .sort((a, b) => a - b),
+      ).toEqual(hours);
+    });
+
+    it('should return no recordings older than a cursor without a start time', async () => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+      vi.mocked(getRecordingsSummary).mockResolvedValue([
+        {
+          day: '2026-03-14',
+          events: 2,
+          hours: [{ hour: 10, duration: 3600, events: 2 }],
+        },
+      ]);
+
+      const result = await createEngine().getRecordings(createHASS(), store, {
+        type: QueryType.Recording,
+        source: QuerySource.Camera,
+        cameraIDs: new Set(['camera-1']),
+        cursor: undatedCursor,
+      });
+
+      assert(result);
+      const queryResult = [...result.values()][0];
+      assert(FrigateQueryResultsClassifier.isFrigateRecordingQueryResults(queryResult));
+      expect(queryResult.recordings).toEqual([]);
     });
 
     it('should use cache when available', async () => {
@@ -1562,7 +2039,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(queryResult.recordings).toHaveLength(0);
     });
 
-    it('should skip recording cache write when useCache is false', async () => {
+    it('should cache recordings fetched when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -1581,17 +2058,16 @@ describe('FrigateCameraManagerEngine', () => {
           source: QuerySource.Camera,
           cameraIDs: new Set(['camera-1']),
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
-      // Second call should still hit the API since cache was not populated.
       await engine.getRecordings(hass, store, {
         type: QueryType.Recording,
         source: QuerySource.Camera,
         cameraIDs: new Set(['camera-1']),
       });
 
-      expect(getRecordingsSummary).toHaveBeenCalledTimes(2);
+      expect(getRecordingsSummary).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1688,7 +2164,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(result).toBeNull();
     });
 
-    it('should skip segment cache when useCache is false', async () => {
+    it('should skip segment cache when allowCached is false', async () => {
       const cache = new RecordingSegmentsCache();
       const engine = createEngine({ cache });
       const hass = createHASS();
@@ -1714,10 +2190,40 @@ describe('FrigateCameraManagerEngine', () => {
           start,
           end,
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
       expect(getRecordingSegments).toHaveBeenCalled();
+    });
+
+    it('should cache segments fetched when allowCached is false', async () => {
+      const cache = new RecordingSegmentsCache();
+      const engine = createEngine({ cache });
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+
+      const start = new Date('2026-03-14T20:00:00Z');
+      const end = new Date('2026-03-14T21:00:00Z');
+
+      vi.mocked(getRecordingSegments).mockResolvedValue([
+        { start_time: 100, end_time: 200, id: 'seg-1' },
+      ]);
+
+      await engine.getRecordingSegments(
+        createHASS(),
+        store,
+        {
+          type: QueryType.RecordingSegments,
+          cameraIDs: new Set(['camera-1']),
+          start,
+          end,
+        },
+        { allowCached: false },
+      );
+
+      expect(cache.hasCoverage('camera-1', { start, end })).toBe(true);
     });
   });
 
@@ -2656,6 +3162,38 @@ describe('FrigateCameraManagerEngine', () => {
       expect(seekTime).toBe(15 * 60 - 5);
     });
 
+    it("should seek a Frigate event clip from five seconds before the event's start", async () => {
+      const config = createCameraConfig({
+        frigate: { camera_name: 'camera-1', client_id: 'client-1' },
+      });
+      const store = createStore([{ cameraID: 'camera-1', config }]);
+
+      const startTime = new Date('2026-03-14T20:15:00Z');
+      const media = new FrigateEventViewMedia(
+        ViewMediaType.Clip,
+        'camera-1',
+        createFrigateEvent({
+          camera: 'camera-1',
+          start_time: startTime.getTime() / 1000,
+          end_time: new Date('2026-03-14T20:15:10Z').getTime() / 1000,
+        }),
+        'content-id',
+        'thumbnail',
+      );
+
+      vi.mocked(getRecordingSegments).mockResolvedValue([
+        {
+          start_time: new Date('2026-03-14T20:00:00Z').getTime() / 1000,
+          end_time: new Date('2026-03-14T21:00:00Z').getTime() / 1000,
+          id: 'segment-1',
+        },
+      ]);
+
+      expect(
+        await createEngine().getMediaSeekTime(createHASS(), store, media, startTime),
+      ).toBe(5);
+    });
+
     it('should get zero seek time for clip media when seeking to start', async () => {
       const config = createCameraConfig({
         frigate: { camera_name: 'camera-1', client_id: 'client-1' },
@@ -3135,7 +3673,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(queryResult.metadata.what).toBeUndefined();
     });
 
-    it('should skip cache when useCache is false', async () => {
+    it('should skip cache when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -3153,7 +3691,7 @@ describe('FrigateCameraManagerEngine', () => {
       };
 
       await engine.getMediaMetadata(hass, store, query);
-      await engine.getMediaMetadata(hass, store, query, { useCache: false });
+      await engine.getMediaMetadata(hass, store, query, { allowCached: false });
 
       expect(getEventSummary).toHaveBeenCalledTimes(2);
     });
@@ -3267,7 +3805,7 @@ describe('FrigateCameraManagerEngine', () => {
       expect(getEventSummary).toHaveBeenCalledTimes(2);
     });
 
-    it('should skip metadata cache write when useCache is false', async () => {
+    it('should cache metadata fetched when allowCached is false', async () => {
       const requestCache = new CameraManagerRequestCache();
       const engine = createEngine({ requestCache });
       const hass = createHASS();
@@ -3286,7 +3824,7 @@ describe('FrigateCameraManagerEngine', () => {
           type: QueryType.MediaMetadata,
           cameraIDs: new Set(['camera-1']),
         },
-        { useCache: false },
+        { allowCached: false },
       );
 
       await engine.getMediaMetadata(hass, store, {
@@ -3294,7 +3832,7 @@ describe('FrigateCameraManagerEngine', () => {
         cameraIDs: new Set(['camera-1']),
       });
 
-      expect(getEventSummary).toHaveBeenCalledTimes(2);
+      expect(getEventSummary).toHaveBeenCalledTimes(1);
     });
   });
 

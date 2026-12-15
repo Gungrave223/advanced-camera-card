@@ -3,7 +3,6 @@ import type { DateType, IdType, Timeline, TimelineWindow } from 'vis-timeline';
 import type { CameraManager } from '../../camera-manager/manager';
 import type { ViewItemManager } from '../../card-controller/view/item-manager';
 import type { ViewManagerEpoch } from '../../card-controller/view/types';
-import type { CameraConfig } from '../../config/schema/cameras';
 import type { HomeAssistant } from '../../ha/types';
 import type { ViewMedia } from '../../view/item';
 
@@ -13,11 +12,11 @@ export interface ThumbnailDataRequest {
   item: IdType;
   hass?: HomeAssistant;
   cameraManager?: CameraManager;
-  cameraConfig?: CameraConfig;
   media?: ViewMedia;
   viewManagerEpoch?: ViewManagerEpoch;
   viewItemManager?: ViewItemManager;
   size?: number;
+  aspectRatio?: number[];
 }
 
 export class ThumbnailDataRequestEvent extends CustomEvent<ThumbnailDataRequest> {}

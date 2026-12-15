@@ -16,6 +16,7 @@ import {
   SignedURLController,
 } from '../../../../components-lib/signed-url-controller.js';
 import type { HomeAssistant } from '../../../../ha/types.js';
+import { getICEServers } from '../../../../ha/webrtc.js';
 import { localize } from '../../../../localize/localize.js';
 import liveGo2RTCStyle from '../../../../scss/live-go2rtc.scss?inline';
 import type { MediaPlayer, MediaPlayerController } from '../../../../types.js';
@@ -99,6 +100,7 @@ export class AdvancedCameraCardGo2RTC extends LitElement implements MediaPlayer 
     this._playerSource = src;
     this._player.targetID = this.targetID ?? null;
     this._player.mediaPlayerController = this._mediaPlayerController;
+    this._player.getICEServers = () => getICEServers(this.hass);
     this._player.src = src;
     this._player.visibilityCheck = false;
     this._player.setControls(this.controls);
@@ -131,10 +133,10 @@ export class AdvancedCameraCardGo2RTC extends LitElement implements MediaPlayer 
     }
   }
 
-  // The signed URL controller announces only the URLs it resolves
-  // asynchronously, so the player is built from whatever URL it currently
-  // holds. Lit runs that controller's own update between `willUpdate` and
-  // `update`, so this overrides the latter.
+  // The signed URL controller requests a host update only for the URLs it
+  // resolves asynchronously, so the player is built from whatever URL it
+  // currently holds. Lit runs that controller's own update between `willUpdate`
+  // and `update`, so this overrides the latter.
   protected update(changedProps: PropertyValues): void {
     const src = this._signedURLController.getValue();
     if (src !== this._playerSource) {

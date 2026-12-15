@@ -1,9 +1,15 @@
-import { add } from 'date-fns';
+import { add, format } from 'date-fns';
 import { LitElement } from 'lit';
-import type { TimelineEventPropertiesResult, TimelineWindow } from 'vis-timeline';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import moment from 'moment';
+import type {
+  TimelineEventPropertiesResult,
+  TimelineFormatOption,
+  TimelineWindow,
+} from 'vis-timeline';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
+import type { CameraManager } from '../../../src/camera-manager/manager';
 import type { FoldersManager } from '../../../src/card-controller/folders/manager';
 import type {
   ViewManagerEpoch,
@@ -22,9 +28,13 @@ import type {
 } from '../../../src/config/schema/common/controls/timeline';
 import { ViewMediaType, type ViewMedia } from '../../../src/view/item';
 import { QueryResults } from '../../../src/view/query-results';
-import { UnifiedQuery } from '../../../src/view/unified-query';
+import {
+  createLastSpan,
+  UnifiedQuery,
+  type QuerySpan,
+} from '../../../src/view/unified-query';
 import { createCameraManager, createStore } from '../../camera-manager/test-utils';
-import { createHASS, stubMatchMedia } from '../../test-utils';
+import { createHASS, stubDateTimeLocale, stubMatchMedia } from '../../test-utils';
 import { createReviewQuery, createView, TestViewMedia } from '../../view/test-utils';
 
 // Vitest hoists vi.mock above this, so its factory can only reach a vi.hoisted value.
@@ -57,12 +67,12 @@ const createTimelineConfig = (
   window_seconds: 60 * 60,
   show_recordings: false,
   style,
-  format: { '24h': true },
   pan_mode: panMode,
 });
 
 interface TestHarness {
   controller: TimelineController;
+  cameraManager: CameraManager;
   timeline: ExtendedTimeline;
   manager: ViewManagerInterface;
   trigger: (event: string, ...args: unknown[]) => void;
@@ -73,6 +83,8 @@ const createHarness = async (options?: {
   media?: ViewMedia[];
   mini?: boolean;
   style?: 'ribbon' | 'stack';
+  span?: QuerySpan;
+  loading?: boolean;
 }): Promise<TestHarness> => {
   stubMatchMedia().mockReturnValue({ matches: true });
 
@@ -102,13 +114,15 @@ const createHarness = async (options?: {
   });
   vi.mocked(cameraManager.executeMediaQueries).mockResolvedValue([]);
 
-  const query = new UnifiedQuery();
-  query.addNode(createReviewQuery(CAMERA_ID));
+  const query = new UnifiedQuery({
+    nodes: [createReviewQuery(CAMERA_ID)],
+    span: options?.span,
+  });
 
   const controller = new TimelineController(new TimelineControllerTestHost());
   controller.setHass(createHASS());
   controller.setOptions({
-    cameraManager: cameraManager,
+    cameraManager,
     foldersManager: mock<FoldersManager>(),
     conditionStateManager: mock<ConditionStateManagerReadonlyInterface>(),
     timelineConfig: createTimelineConfig(options?.panMode ?? 'pan', options?.style),
@@ -127,14 +141,16 @@ const createHarness = async (options?: {
         results: options?.media ?? [],
         selectedIndex: 0,
       }),
+      ...(options?.loading && { context: { loading: { query: 1 } } }),
     }),
   );
   await controller.setView(mock<ViewManagerEpoch>({ manager: manager }));
 
   return {
-    controller: controller,
-    timeline: timeline,
-    manager: manager,
+    controller,
+    cameraManager,
+    timeline,
+    manager,
     trigger: (event: string, ...args: unknown[]): void => {
       handlers.get(event)?.(...args);
     },
@@ -184,12 +200,55 @@ describe('TimelineController', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('should render the item severity as a data attribute', async () => {
     await createHarness();
 
     const options = timelineConstructor.mock.calls[0]?.at(-1);
 
     expect(options).toEqual(expect.objectContaining({ dataAttributes: ['severity'] }));
+  });
+
+  describe("should label the axis in the user's settings", () => {
+    // vis-timeline's TypeScript types say it calls the label functions with a
+    // `Date`, but it actually passes a moment.js object, so the test passes one
+    // too. The date is in a past year, so every date label includes the year.
+    const date = moment(new Date(2025, 10, 23, 22, 43, 7, 45)) as unknown as Date;
+
+    const getFormat = async (): Promise<TimelineFormatOption> => {
+      stubDateTimeLocale({ language: 'en-US', time_format: '12' });
+      await createHarness();
+      return timelineConstructor.mock.calls[0]?.at(-1).format;
+    };
+
+    it.each([
+      ['millisecond', '045'],
+      ['second', '7'],
+      ['minute', '10:43 PM'],
+      ['hour', '10:43 PM'],
+      ['day', 'Nov 23, 2025'],
+    ])('should label the minor %s scale', async (scale, label) => {
+      const minorLabels = (await getFormat()).minorLabels;
+      assert(typeof minorLabels === 'function');
+
+      expect(minorLabels(date, scale, 1).replace(/\s/g, ' ')).toBe(label);
+    });
+
+    it.each([
+      ['millisecond', '10:43:07 PM'],
+      ['second', 'Nov 23, 2025, 10:43 PM'],
+      ['minute', 'Nov 23, 2025'],
+      ['hour', 'Nov 23, 2025'],
+      ['day', 'November 2025'],
+    ])('should label the major %s scale', async (scale, label) => {
+      const majorLabels = (await getFormat()).majorLabels;
+      assert(typeof majorLabels === 'function');
+
+      expect(majorLabels(date, scale, 1).replace(/\s/g, ' ')).toBe(label);
+    });
   });
 
   describe('should decide what can be clustered', () => {
@@ -556,6 +615,18 @@ describe('TimelineController', () => {
       );
     });
 
+    it("should label the target bar with the date and time in the user's settings", async () => {
+      stubDateTimeLocale({ language: 'en-US', time_format: '24' });
+      const harness = await createHarness({ panMode: 'seek' });
+
+      dragTimeline(harness, POINTER_TIME);
+
+      expect(harness.timeline.setCustomTimeMarker).toHaveBeenCalledWith(
+        format(POINTER_TIME, 'MMM d, yyyy, HH:mm:ss'),
+        'target_bar',
+      );
+    });
+
     it('should remove the target bar when the pointer is released', async () => {
       const harness = await createHarness({ panMode: 'seek' });
 
@@ -613,6 +684,52 @@ describe('TimelineController', () => {
     });
   });
 
+  it("should fetch every item in the timeline window, even when the view's query has a span", async () => {
+    const harness = await createHarness({ span: createLastSpan(50) });
+
+    const queries = vi
+      .mocked(harness.cameraManager.executeMediaQueries)
+      .mock.calls.flatMap(([queries]) => queries);
+    expect(queries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query).not.toHaveProperty('limit');
+    }
+  });
+
+  describe("should fetch the window's media into the view", () => {
+    it('should fetch it once the view has loaded', async () => {
+      const harness = await createHarness({ mini: false });
+
+      expect(harness.manager.setViewByParametersWithExistingQuery).toHaveBeenCalled();
+    });
+
+    it('should not fetch it while the view is still loading a query', async () => {
+      const harness = await createHarness({ mini: false, loading: true });
+
+      expect(
+        harness.manager.setViewByParametersWithExistingQuery,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  it("should fetch the media of a window the user pans to even when the view's query has a span", async () => {
+    const harness = await createHarness({ span: createLastSpan(50) });
+
+    // The view's results are recent enough to reuse.
+    vi.mocked(harness.cameraManager.areMediaQueriesResultsFresh).mockReturnValue(true);
+    expect(harness.manager.setViewByParametersWithExistingQuery).not.toHaveBeenCalled();
+
+    harness.trigger('rangechanged', {
+      ...WINDOW,
+      byUser: true,
+      event: new Event('pointerup'),
+    });
+
+    await vi.waitFor(() =>
+      expect(harness.manager.setViewByParametersWithExistingQuery).toHaveBeenCalled(),
+    );
+  });
+
   describe('should handle a click on an item', () => {
     it('should seek to the clicked time within a review', async () => {
       const harness = await createHarness({ media: [createReviewMedia()] });
@@ -632,6 +749,37 @@ describe('TimelineController', () => {
       parameters?.modifiers?.forEach((modifier) => modifier.modify(view));
 
       expect(view.context?.mediaViewer?.seek).toEqual(clickTime);
+    });
+
+    it('should clear an earlier seek when clicking media without an end time', async () => {
+      const harness = await createHarness({
+        media: [
+          new TestViewMedia({
+            mediaType: ViewMediaType.Review,
+            cameraID: CAMERA_ID,
+            id: 'review-1',
+            startTime: add(WINDOW.start, { minutes: 29 }),
+            endTime: null,
+          }),
+        ],
+      });
+
+      harness.trigger('click', {
+        what: 'item',
+        item: 'review-1',
+        group: CAMERA_ID,
+        time: add(WINDOW.start, { minutes: 30 }),
+        event: new Event('click'),
+      });
+
+      const parameters = vi.mocked(harness.manager.setViewByParameters).mock
+        .calls[0]?.[0];
+      const view = createView({
+        context: { mediaViewer: { seek: add(WINDOW.start, { minutes: 10 }) } },
+      });
+      parameters?.modifiers?.forEach((modifier) => modifier.modify(view));
+
+      expect(view.context?.mediaViewer?.seek).toBeUndefined();
     });
   });
 });

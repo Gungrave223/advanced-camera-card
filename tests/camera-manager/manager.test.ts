@@ -1,4 +1,3 @@
-import { add } from 'date-fns';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
@@ -38,10 +37,10 @@ import type { CameraConfig } from '../../src/config/schema/cameras.js';
 import { advancedCameraCardConfigSchema } from '../../src/config/schema/types.js';
 import { QuerySource } from '../../src/query-source.js';
 import { PTZMovementType, type Endpoint } from '../../src/types.js';
-import { ViewFolder, type ViewItem, type ViewMedia } from '../../src/view/item.js';
 import type { ViewItemCapabilities } from '../../src/view/types.js';
 import { createCameraConfig, createConfig } from '../config/test-utils';
-import { createCardAPI, createFolder, createHASS } from '../test-utils.js';
+import { createCardAPI, createHASS } from '../test-utils.js';
+import { createPromiseWithResolvers } from '../utils/test-utils';
 import { generateViewMediaArray, TestViewMedia } from '../view/test-utils';
 import { createCapabilities, createInitializedCamera } from './test-utils';
 
@@ -474,16 +473,13 @@ describe('CameraManager', () => {
         const stateWatcher = mock<StateWatcherSubscriptionInterface>();
         const error = new Error('initialization failed');
 
-        let releaseSlowCamera: () => void = () => {};
-        const slowCameraReady = new Promise<void>((resolve) => {
-          releaseSlowCamera = resolve;
-        });
+        const slowCameraReady = createPromiseWithResolvers();
 
         const manager = createCameraManager(createAPI(), engine, [
           { createCamera: () => Promise.reject(error) },
           {
             createCamera: async (cameraConfig) => {
-              await slowCameraReady;
+              await slowCameraReady.promise;
               return await createInitializedCamera(
                 cameraConfig,
                 engine,
@@ -495,7 +491,7 @@ describe('CameraManager', () => {
         ]);
 
         const initialization = manager.initializeCamerasFromConfig();
-        releaseSlowCamera();
+        slowCameraReady.resolve();
 
         await expect(initialization).rejects.toThrow(error);
 
@@ -513,13 +509,11 @@ describe('CameraManager', () => {
         // Destroy completion is observable through the trigger-path
         // unsubscribe, without spying on any Camera method.
         const slowWatcher = mock<StateWatcherSubscriptionInterface>();
-        let releaseSlowDestroy: () => void = () => {};
-        vi.mocked(slowWatcher.unsubscribe).mockImplementation(
-          () =>
-            new Promise<void>((resolve) => {
-              releaseSlowDestroy = resolve;
-            }),
-        );
+        let slowDestroy = createPromiseWithResolvers();
+        vi.mocked(slowWatcher.unsubscribe).mockImplementation(() => {
+          slowDestroy = createPromiseWithResolvers();
+          return slowDestroy.promise;
+        });
 
         const cameraEntry = { capabilties: createCapabilities({ trigger: true }) };
         const manager = createCameraManager(createAPI(), mock<CameraManagerEngine>(), [
@@ -539,7 +533,7 @@ describe('CameraManager', () => {
         await vi.waitFor(() => expect(slowWatcher.unsubscribe).toHaveBeenCalled());
         expect(settled).toBe(false);
 
-        releaseSlowDestroy();
+        slowDestroy.resolve();
 
         // The failing destroy neither masks the initialization error nor
         // prevents the other camera from being destroyed.
@@ -560,15 +554,12 @@ describe('CameraManager', () => {
         const engine = mock<CameraManagerEngine>();
         const stateWatcher = mock<StateWatcherSubscriptionInterface>();
 
-        let releaseCamera: () => void = () => {};
-        const cameraReady = new Promise<void>((resolve) => {
-          releaseCamera = resolve;
-        });
+        const cameraReady = createPromiseWithResolvers();
 
         const manager = createCameraManager(api, engine, [
           {
             createCamera: async (cameraConfig) => {
-              await cameraReady;
+              await cameraReady.promise;
               return await createInitializedCamera(
                 cameraConfig,
                 engine,
@@ -579,7 +570,7 @@ describe('CameraManager', () => {
           },
         ]);
 
-        return { manager, stateWatcher, releaseCamera: () => releaseCamera() };
+        return { manager, stateWatcher, releaseCamera: () => cameraReady.resolve() };
       };
 
       it('should destroy cameras built after the manager was destroyed', async () => {
@@ -649,17 +640,12 @@ describe('CameraManager', () => {
         // externally controllable.
         const order: string[] = [];
         const store = mock<CameraManagerStore>();
-        let releaseCommit: () => void = () => {};
-        vi.mocked(store.setCameras).mockImplementation(
-          () =>
-            new Promise<void>((resolve) => {
-              order.push('commit-start');
-              releaseCommit = () => {
-                order.push('commit-end');
-                resolve();
-              };
-            }),
-        );
+        let commit = createPromiseWithResolvers();
+        vi.mocked(store.setCameras).mockImplementation(() => {
+          order.push('commit-start');
+          commit = createPromiseWithResolvers();
+          return commit.promise;
+        });
         vi.mocked(store.reset).mockImplementation(async () => {
           order.push('reset');
         });
@@ -670,7 +656,8 @@ describe('CameraManager', () => {
         await vi.waitFor(() => expect(store.setCameras).toHaveBeenCalled());
 
         const destruction = manager.destroy();
-        releaseCommit();
+        order.push('commit-end');
+        commit.resolve();
         await Promise.all([initialization, destruction]);
 
         // The reset waits for the commit rather than interleaving with it.
@@ -1211,163 +1198,6 @@ describe('CameraManager', () => {
         );
       });
     });
-  });
-
-  describe('should extend media queries', () => {
-    const dateBase = new Date('2024-03-01T20:01:00');
-    const mediaTwoCameras = generateViewMediaArray({ count: 5 });
-    const mediaMixedStart: ViewItem[] = [
-      new TestViewMedia({
-        startTime: dateBase,
-      }),
-      new TestViewMedia({
-        startTime: add(dateBase, { days: 1 }),
-      }),
-      new TestViewMedia({
-        startTime: add(dateBase, { days: 2 }),
-      }),
-      new ViewFolder(createFolder(), []),
-    ];
-
-    it('should handle missing hass', async () => {
-      const engine = mock<CameraManagerEngine>();
-      vi.mocked(engine.getEngineType).mockReturnValue(Engine.Generic);
-
-      const manager = createCameraManager(createCardAPI(), engine);
-      expect(await manager.extendMediaQueries([baseEventQuery], [], 'later')).toBeNull();
-    });
-
-    it.each([
-      ['empty query and results', new Map(), [], [], [], null],
-      [
-        'query without existing media',
-        new Map([[baseEventQuery, baseEventQueryResults]]),
-        [],
-        [{ ...baseEventQuery, limit: 50 }],
-        generateViewMediaArray({ count: 5 }),
-        {
-          queries: [{ ...baseEventQuery, limit: 50 }],
-          results: sortItems(generateViewMediaArray({ count: 5 })),
-        },
-      ],
-      [
-        'query that extends existing results',
-        new Map([[baseEventQuery, baseEventQueryResults]]),
-        generateViewMediaArray({ count: 5, cameraIDs: ['kitchen'] }),
-        [{ ...baseEventQuery, limit: 50 }],
-        generateViewMediaArray({ count: 5, cameraIDs: ['office'] }),
-        {
-          queries: [{ ...baseEventQuery, limit: 50 }],
-          results: sortItems(mediaTwoCameras),
-        },
-      ],
-      [
-        'query with existing media but no new media',
-        new Map([[baseEventQuery, baseEventQueryResults]]),
-        mediaTwoCameras,
-        [
-          {
-            ...baseEventQuery,
-            limit: 50,
-          },
-        ],
-
-        // Fetch identical media again.
-        mediaTwoCameras,
-
-        // Returns null to signify nothing new.
-        null,
-      ],
-      [
-        'query fetching later',
-        new Map([[{ ...baseEventQuery, start: dateBase }, baseEventQueryResults]]),
-        mediaMixedStart,
-        [
-          {
-            ...baseEventQuery,
-            limit: 50,
-            start: add(dateBase, { days: 2 }),
-          },
-        ],
-        mediaTwoCameras,
-        {
-          queries: [{ ...baseEventQuery, limit: 50, start: dateBase }],
-          results: sortItems(mediaMixedStart.concat(mediaTwoCameras)),
-        },
-        'later' as const,
-      ],
-      [
-        'query fetching earlier',
-        new Map([[{ ...baseEventQuery, start: dateBase }, baseEventQueryResults]]),
-        mediaMixedStart,
-        [
-          {
-            ...baseEventQuery,
-            limit: 50,
-            end: dateBase,
-          },
-        ],
-        mediaTwoCameras,
-        {
-          queries: [{ ...baseEventQuery, limit: 50, start: dateBase }],
-          results: sortItems(mediaMixedStart.concat(mediaTwoCameras)),
-        },
-        'earlier' as const,
-      ],
-    ])(
-      'handles %s',
-      async (
-        _name: string,
-        // The previously submitted query & results.
-        inputQueries: Map<EventQuery, EventQueryResults>,
-
-        // The previously received media.
-        inputResults: ViewItem[],
-
-        // The queries expected to be dispatched.
-        newChunkQueries: EventQuery[],
-
-        // The media received from the new queries.
-        outputMediaResults: ViewMedia[],
-
-        // The expect extended queries and results.
-        expected?: {
-          queries: EventQuery[];
-          results: ViewItem[];
-        } | null,
-        direction?: 'earlier' | 'later',
-      ) => {
-        const engine = mock<CameraManagerEngine>();
-        vi.mocked(engine.getEngineType).mockReturnValue(Engine.Generic);
-
-        const api = createCardAPI();
-        vi.mocked(api.getHASSManager().getHASS).mockReturnValue(createHASS());
-
-        const manager = createCameraManager(api, engine);
-        await manager.initializeCamerasFromConfig();
-
-        engine.getEvents.mockResolvedValue(inputQueries);
-        engine.generateMediaFromEvents.mockReturnValue(outputMediaResults);
-
-        expect(
-          await manager.extendMediaQueries(
-            [...inputQueries.keys()],
-            inputResults,
-            direction ?? 'later',
-          ),
-        ).toEqual(expected);
-
-        // Make sure the issued queries are correct.
-        for (const query of newChunkQueries) {
-          expect(engine.getEvents).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            query,
-            undefined,
-          );
-        }
-      },
-    );
   });
 
   describe('should get media download path', () => {

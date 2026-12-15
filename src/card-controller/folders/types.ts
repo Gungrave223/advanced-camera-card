@@ -1,11 +1,16 @@
 import type { ConditionState } from '../../condition-trigger/conditions/types';
 import type { FolderConfig } from '../../config/schema/folders';
-import type { ResolvedMediaCache } from '../../ha/resolved-media';
 import type { HomeAssistant } from '../../ha/types';
-import type { BaseQuery, QueryFilters, QuerySource } from '../../query-source';
+import type {
+  BaseQuery,
+  Limited,
+  QueryFilters,
+  QuerySource,
+  TimeBasedDataQuery,
+} from '../../query-source';
 import type { Endpoint } from '../../types';
 import { AdvancedCameraCardError } from '../../types.js';
-import type { ViewFolder, ViewItem } from '../../view/item';
+import type { ViewFolder, ViewItem, ViewMedia } from '../../view/item';
 import type { ViewItemCapabilities } from '../../view/types';
 
 // ====
@@ -13,7 +18,7 @@ import type { ViewItemCapabilities } from '../../view/types';
 // ====
 
 export interface EngineOptions {
-  useCache?: boolean;
+  allowCached?: boolean;
 }
 
 export class FolderInitializationError extends AdvancedCameraCardError {}
@@ -28,7 +33,10 @@ export interface FolderPathLevel {
   folder?: ViewFolder;
 }
 
-export interface FolderQuery extends BaseQuery, QueryFilters {
+export interface FolderQuery
+  extends BaseQuery,
+    QueryFilters,
+    Partial<TimeBasedDataQuery> {
   source: QuerySource.Folder;
   folder: FolderConfig;
 
@@ -41,10 +49,6 @@ export interface FolderQuery extends BaseQuery, QueryFilters {
 // Folders Engines
 // ===============
 
-export interface DownloadHelpers {
-  resolvedMediaCache?: ResolvedMediaCache | null;
-}
-
 export interface FoldersEngine {
   getDefaultQueryParameters(folder: FolderConfig): FolderQuery | null;
 
@@ -53,19 +57,17 @@ export interface FoldersEngine {
 
   expandFolder(
     hass: HomeAssistant,
-    query: FolderQuery,
+    query: Limited<FolderQuery>,
     conditionState?: ConditionState,
     engineOptions?: EngineOptions,
   ): Promise<ViewItem[] | null>;
 
   getItemCapabilities(item: ViewItem): ViewItemCapabilities | null;
-  getDownloadPath(
-    hass: HomeAssistant | null,
-    item: ViewItem,
-    options?: DownloadHelpers,
-  ): Promise<Endpoint | null>;
+  getDownloadPath(hass: HomeAssistant | null, item: ViewItem): Promise<Endpoint | null>;
 
   favorite(hass: HomeAssistant | null, item: ViewItem, favorite: boolean): Promise<void>;
+
+  getMediaSeekTime(media: ViewMedia, target: Date): number | null;
 
   areResultsFresh(resultsTimestamp: Date, query: FolderQuery): boolean;
 }

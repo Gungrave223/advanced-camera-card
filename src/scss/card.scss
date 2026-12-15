@@ -140,6 +140,10 @@ ha-card {
   // them.
   box-shadow: none;
   margin: 0;
+
+  // MediaHeightController caps each carousel at its media's height through
+  // this property; fullscreen removes the cap so the media fills the screen.
+  --advanced-camera-card-fullscreen-max-height: none;
 }
 
 // A phone in fullscreen has no status bar, so the menu would sit under the front
@@ -175,14 +179,15 @@ ha-card {
 }
 
 @mixin fullscreen-no-rounded-corners {
-  // Hide corners on Safari fullscreen.
   border-radius: 0px;
 }
 
+:host(:fullscreen),
 :host(:fullscreen) div.main,
 :host(:fullscreen) advanced-camera-card-menu {
   @include fullscreen-no-rounded-corners;
 }
+:host(:-webkit-full-screen),
 :host(:-webkit-full-screen) div.main,
 :host(:-webkit-full-screen) advanced-camera-card-menu {
   @include fullscreen-no-rounded-corners;

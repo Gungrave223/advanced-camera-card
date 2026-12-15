@@ -12,6 +12,7 @@ import type { CameraManager } from '../../camera-manager/manager';
 import type { ViewItemManager } from '../../card-controller/view/item-manager';
 import type { ViewManagerEpoch } from '../../card-controller/view/types';
 import { ThumbnailDetailsPanelController } from '../../components-lib/thumbnail/details-panel/controller';
+import type { ThumbnailTier } from '../../components-lib/thumbnail/tier';
 import type { HomeAssistant } from '../../ha/types';
 import { localize } from '../../localize/localize';
 import thumbnailDetailsPanelStyle from '../../scss/thumbnail-details-panel.scss?inline';
@@ -42,7 +43,7 @@ export class AdvancedCameraCardThumbnailDetailsPanel extends LitElement {
   public viewManagerEpoch?: ViewManagerEpoch;
 
   @property({ attribute: false })
-  public size?: number;
+  public tier?: ThumbnailTier;
 
   @property({ attribute: false })
   public filterFavorite?: boolean;
@@ -54,7 +55,7 @@ export class AdvancedCameraCardThumbnailDetailsPanel extends LitElement {
 
   protected willUpdate(changedProperties: PropertyValues): void {
     if (
-      ['item', 'seek', 'cameraManager', 'size', 'showDuration'].some((prop) =>
+      ['item', 'seek', 'cameraManager', 'tier', 'showDuration'].some((prop) =>
         changedProperties.has(prop),
       )
     ) {
@@ -62,7 +63,7 @@ export class AdvancedCameraCardThumbnailDetailsPanel extends LitElement {
         cameraManager: this.cameraManager,
         item: this.item,
         seek: this.seek,
-        size: this.size,
+        tier: this.tier,
         showDuration: this.showDuration,
       });
       this.setAttribute('tier', this._controller.getTier());
@@ -80,7 +81,8 @@ export class AdvancedCameraCardThumbnailDetailsPanel extends LitElement {
 
   protected render(): TemplateResult | void {
     const label = this._controller.getLabel();
-    const time = this._controller.getTime();
+    const day = this._controller.getDay();
+    const timeParts = this._controller.getTimeParts();
     const isInProgress = this._controller.isInProgress();
     const details = this._controller.getDetails();
     const seekTime = this._controller.getSeekTime();
@@ -96,11 +98,13 @@ export class AdvancedCameraCardThumbnailDetailsPanel extends LitElement {
       ${label
         ? html`<div class="heading"><span title=${label}>${label}</span></div>`
         : ''}
-      ${time
+      ${timeParts
         ? html`<div class="when">
-            <span>${time.day}</span>
+            ${day ? html`<span>${day}</span>` : ''}
             <span class="time" dir="ltr"
-              >${time.hoursMinutes}<span class="seconds">${time.seconds}</span></span
+              >${timeParts.map(
+                (part) => html`<span class=${part.type}>${part.value}</span>`,
+              )}</span
             >
           </div>`
         : ''}

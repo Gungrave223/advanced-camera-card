@@ -38,7 +38,6 @@ const createConfig = (): MiniTimelineControlConfig => ({
   window_seconds: 60 * 60,
   show_recordings: false,
   style: 'scrubber',
-  format: { '24h': true },
   mode: 'below',
   pan_mode: 'pan',
   scrubber: {

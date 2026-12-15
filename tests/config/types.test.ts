@@ -30,6 +30,7 @@ describe('config defaults', () => {
         },
         image: {
           mode: 'auto',
+          preserve_frame_seconds: 0,
           refresh_seconds: 'auto',
         },
         live_provider: 'auto',
@@ -101,6 +102,7 @@ describe('config defaults', () => {
           live_label: true,
           call: {
             button_size: 40,
+            buttons: {},
             enabled: true,
             lock: true,
             ringtone: { type: 'chime', repeat: 0 },
@@ -122,6 +124,7 @@ describe('config defaults', () => {
             position: 'bottom-right',
           },
           thumbnails: {
+            aspect_ratio: [1, 1],
             style: 'auto',
             mode: 'right',
             order: 'newest_first',
@@ -135,9 +138,6 @@ describe('config defaults', () => {
           },
           timeline: {
             clustering_threshold: 3,
-            format: {
-              '24h': true,
-            },
             mode: 'none',
             pan_mode: 'pan',
             show_recordings: true,
@@ -171,6 +171,7 @@ describe('config defaults', () => {
             mode: 'right',
           },
           thumbnails: {
+            aspect_ratio: [1, 1],
             style: 'auto',
             show_download_control: false,
             show_favorite_control: true,
@@ -208,6 +209,7 @@ describe('config defaults', () => {
             position: 'bottom-right',
           },
           thumbnails: {
+            aspect_ratio: [1, 1],
             style: 'auto',
             mode: 'right',
             order: 'newest_first',
@@ -221,9 +223,6 @@ describe('config defaults', () => {
           },
           timeline: {
             clustering_threshold: 3,
-            format: {
-              '24h': true,
-            },
             mode: 'none',
             pan_mode: 'pan',
             show_recordings: true,
@@ -469,6 +468,11 @@ describe('config defaults', () => {
             permanent: true,
             priority: 50,
           },
+          preserved_frame: {
+            enabled: true,
+            permanent: true,
+            priority: 50,
+          },
           resolution: {
             enabled: true,
             permanent: false,
@@ -498,6 +502,7 @@ describe('config defaults', () => {
         clustering_threshold: 3,
         controls: {
           thumbnails: {
+            aspect_ratio: [1, 1],
             style: 'auto',
             mode: 'right',
             order: 'newest_first',
@@ -509,9 +514,6 @@ describe('config defaults', () => {
             show_timeline_control: false,
             size: 100,
           },
-        },
-        format: {
-          '24h': true,
         },
         show_recordings: true,
         style: 'stack',

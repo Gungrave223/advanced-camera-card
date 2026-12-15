@@ -166,7 +166,7 @@ export class ScrubberController {
 
   public setOptions(options: ScrubberControllerOptions): void {
     const query = options.query ?? this._buildDefaultQuery(options);
-    const newShape = query ? UnifiedQueryTransformer.stripTimeRange(query) : null;
+    const newShape = query ? UnifiedQueryTransformer.stripTimeRangeAndSpan(query) : null;
 
     // Seeking opens the continuous recording, whose query only covers
     // recordings. Keep the existing shape (events, reviews and recordings)
@@ -216,7 +216,7 @@ export class ScrubberController {
     }
     const query = this._buildDefaultQuery(options);
     return query && !isRecordingsOnly(query)
-      ? UnifiedQueryTransformer.stripTimeRange(query)
+      ? UnifiedQueryTransformer.stripTimeRangeAndSpan(query)
       : null;
   }
 

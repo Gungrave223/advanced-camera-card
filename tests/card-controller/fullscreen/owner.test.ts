@@ -24,8 +24,9 @@ const createHost = (): { host: HTMLElement; shadow: ShadowRoot } => {
 };
 
 describe('getDeepFullscreenElement', () => {
+  // Leave the document as jsdom made it, without a `fullscreenElement`.
   afterEach(() => {
-    setFullscreenElement(document, undefined);
+    Reflect.deleteProperty(document, 'fullscreenElement');
   });
 
   it('should be undefined without the standard fullscreen API', () => {
@@ -51,8 +52,9 @@ describe('getDeepFullscreenElement', () => {
 });
 
 describe('isOwnFullscreen', () => {
+  // Leave the document as jsdom made it, without a `fullscreenElement`.
   afterEach(() => {
-    setFullscreenElement(document, undefined);
+    Reflect.deleteProperty(document, 'fullscreenElement');
   });
 
   it('should be true only for the card that is fullscreen', () => {

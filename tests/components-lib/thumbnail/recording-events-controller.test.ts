@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
 import type { CameraManager } from '../../../src/camera-manager/manager';
+import { QueryType } from '../../../src/camera-manager/types';
 import type { ViewManagerEpoch } from '../../../src/card-controller/view/types';
 import { RecordingEventsController } from '../../../src/components-lib/thumbnail/recording-events-controller';
+import { QuerySource } from '../../../src/query-source';
 import { ViewMediaType } from '../../../src/view/item';
 import { QueryResults } from '../../../src/view/query-results';
 import type { UnifiedQuery } from '../../../src/view/unified-query';
@@ -26,7 +28,9 @@ const createView = (mediaType: ViewMediaType, camera: string = CAMERA) =>
 
 const createHarness = (options?: { noQuery?: boolean }) => {
   const query = mock<UnifiedQuery>();
-  query.getMediaQueries.mockReturnValue([]);
+  query.getMediaQueries.mockReturnValue([
+    { type: QueryType.Review, source: QuerySource.Camera, cameraIDs: new Set([CAMERA]) },
+  ]);
   const builder = mock<UnifiedQueryBuilder>();
   builder.buildReviewsQuery.mockReturnValue(options?.noQuery ? null : query);
   const cameraManager = mock<CameraManager>();
@@ -73,14 +77,18 @@ describe('RecordingEventsController', () => {
     const { controller, builder, cameraManager } = createHarness();
     await controller.update(createView(ViewMediaType.Recording), builder, cameraManager, 150);
 
-    expect(builder.buildReviewsQuery).toHaveBeenCalledWith(new Set([CAMERA]), { limit: 150 });
+    expect(cameraManager.executeMediaQueries).toHaveBeenCalledWith([
+      expect.objectContaining({ limit: 150 }),
+    ]);
   });
 
   it('should fetch 50 events when the card gives no limit', async () => {
     const { controller, builder, cameraManager } = createHarness();
     await controller.update(createView(ViewMediaType.Recording), builder, cameraManager);
 
-    expect(builder.buildReviewsQuery).toHaveBeenCalledWith(new Set([CAMERA]), { limit: 50 });
+    expect(cameraManager.executeMediaQueries).toHaveBeenCalledWith([
+      expect.objectContaining({ limit: 50 }),
+    ]);
   });
 
   it('should not provide events for other media or other cameras', async () => {

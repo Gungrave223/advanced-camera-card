@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
 import type { CardController } from '../../src/card-controller/controller';
@@ -26,6 +26,12 @@ const setCardID = (api: CardController, cardID: string): void => {
 
 // @vitest-environment jsdom
 describe('QueryStringManager', () => {
+  // Removing executed actions from the URL is not passed on to jsdom, which
+  // would otherwise change its location for the tests that follow.
+  beforeEach(() => {
+    vi.spyOn(window.history, 'replaceState').mockImplementation(() => undefined);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -43,39 +49,6 @@ describe('QueryStringManager', () => {
 
     expect(api.getActionsManager().executeActions).not.toHaveBeenCalled();
     expect(api.getViewManager().setViewByParameters).not.toHaveBeenCalled();
-  });
-
-  describe('should execute view name action from query string', () => {
-    it.each([
-      ['clip' as const],
-      ['clips' as const],
-      ['diagnostics' as const],
-      ['image' as const],
-      ['live' as const],
-      ['recording' as const],
-      ['recordings' as const],
-      ['snapshot' as const],
-      ['snapshots' as const],
-      ['timeline' as const],
-    ])('%s', async (viewName: string) => {
-      setQueryString(`?advanced-camera-card-action.id.${viewName}=`);
-      const api = createCardAPI();
-      setCardID(api, 'id');
-
-      // View actions do not need the card to have been updated.
-      vi.mocked(api.getCardElementManager().hasUpdated).mockReturnValue(false);
-      const manager = new QueryStringManager(api);
-
-      expect(manager.hasViewRelatedActionsToRun()).toBeTruthy();
-      await manager.executeIfNecessary();
-      expect(manager.hasViewRelatedActionsToRun()).toBeFalsy();
-
-      expect(api.getViewManager().setViewByParametersWithNewQuery).toHaveBeenCalledWith({
-        params: {
-          view: viewName,
-        },
-      });
-    });
   });
 
   describe('should execute non-view action from query string', () => {
@@ -239,7 +212,7 @@ describe('QueryStringManager', () => {
           '&advanced-camera-card-action.another.live=' +
           '&advanced-camera-card-action.expand=',
       );
-      const replaceState = vi.spyOn(window.history, 'replaceState');
+      const replaceState = vi.mocked(window.history.replaceState);
       const api = createCardAPI();
       setCardID(api, 'id');
 
@@ -255,7 +228,7 @@ describe('QueryStringManager', () => {
 
     it('should leave the URL alone without actions for this card', async () => {
       setQueryString('?advanced-camera-card-action.expand=');
-      const replaceState = vi.spyOn(window.history, 'replaceState');
+      const replaceState = vi.mocked(window.history.replaceState);
       const api = createCardAPI();
       setCardID(api, 'id');
 

@@ -14,6 +14,7 @@ import type { CameraManager } from '../../camera-manager/manager.js';
 import type { CameraManagerCameraMetadata } from '../../camera-manager/types.js';
 import type { CallSession } from '../../card-controller/call/types.js';
 import type { StateWatcherSubscriptionInterface } from '../../card-controller/hass/state-watcher.js';
+import type { PreservedFrameManager } from '../../card-controller/preserved-frame-manager.js';
 import type { MicrophoneState } from '../../card-controller/types.js';
 import type { ViewManagerEpoch } from '../../card-controller/view/types.js';
 import { resolveAutoHideState } from '../../components-lib/auto-hide.js';
@@ -22,7 +23,10 @@ import { MediaHeightController } from '../../components-lib/media-height-control
 import { MediaLoadedInfoSinkController } from '../../components-lib/media-loaded-info-sink-controller.js';
 import { PTZDragController } from '../../components-lib/ptz/drag-controller.js';
 import type { ZoomSettingsObserved } from '../../components-lib/zoom/types.js';
-import { handleZoomSettingsObservedEvent } from '../../components-lib/zoom/zoom-view-context.js';
+import {
+  handleDigitalZoomHomeEvent,
+  handleZoomSettingsObservedEvent,
+} from '../../components-lib/zoom/zoom-view-context.js';
 import {
   ptzControlsDefaults,
   type PTZControlType,
@@ -77,10 +81,16 @@ export class AdvancedCameraCardLiveCarousel extends LitElement {
   public cameraManager?: CameraManager;
 
   @property({ attribute: false })
+  public preservedFrameManager?: PreservedFrameManager;
+
+  @property({ attribute: false })
   public microphoneState?: MicrophoneState;
 
   @property({ attribute: false })
   public call?: CallSession;
+
+  @property({ attribute: false })
+  public callConnecting?: boolean;
 
   @property({ attribute: false })
   public locked?: boolean;
@@ -270,13 +280,13 @@ export class AdvancedCameraCardLiveCarousel extends LitElement {
     }
 
     const cameraMetadata = this.cameraManager.getCameraMetadata(cameraID);
-    const mediaEpoch = view?.context?.mediaEpoch?.[cameraID] ?? 0;
+    const mediaRetry = view?.context?.mediaRetry?.[cameraID];
 
     const isSelectedSlide = !!view?.camera && cameraID === view.camera;
     return html`
       <div class="embla__slide">
         ${keyed(
-          mediaEpoch,
+          mediaRetry?.epoch ?? 0,
           html`<advanced-camera-card-live-provider
             .camera=${resolvedCamera}
             .targetID=${cameraID}
@@ -285,11 +295,13 @@ export class AdvancedCameraCardLiveCarousel extends LitElement {
             .hass=${this.hass}
             .stateWatcher=${this.stateWatcher}
             .cardWideConfig=${this.cardWideConfig}
+            .preservedFrameManager=${this.preservedFrameManager}
             .zoomSettings=${view?.context?.zoom?.[cameraID]?.requested}
+            .zoomStartSettings=${view?.context?.zoom?.[cameraID]?.observed}
             .zoom=${!this._isGesturesPTZActive(view, cameraID)}
             .forceSelected=${isSelectedSlide}
             .locked=${this.locked}
-            .suppressLoadingImage=${mediaEpoch > 0}
+            .suppressLoadingImage=${!!mediaRetry?.retrying}
             @advanced-camera-card:zoom:change=${(
               ev: CustomEvent<ZoomSettingsObserved>,
             ) =>
@@ -298,6 +310,8 @@ export class AdvancedCameraCardLiveCarousel extends LitElement {
                 this.viewManagerEpoch?.manager,
                 cameraID,
               )}
+            @advanced-camera-card:zoom:home=${() =>
+              handleDigitalZoomHomeEvent(this, cameraID)}
           >
           </advanced-camera-card-live-provider>`,
         )}
@@ -459,9 +473,11 @@ export class AdvancedCameraCardLiveCarousel extends LitElement {
       <advanced-camera-card-call-controls
         .active=${isCallControlsActive}
         .answered=${this.call?.answered ?? true}
+        .connecting=${!!this.callConnecting}
         .microphoneState=${this.microphoneState}
         .muted=${callMediaPlayerController?.isMuted()}
         .buttonSize=${this.liveConfig.controls.call.button_size}
+        .buttonsConfig=${this.liveConfig.controls.call.buttons}
         @advanced-camera-card:call:mute-toggle=${() => this._toggleMute()}
       >
       </advanced-camera-card-call-controls>

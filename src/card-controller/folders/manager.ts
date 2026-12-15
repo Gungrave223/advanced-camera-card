@@ -3,10 +3,10 @@ import { cloneDeep } from 'lodash-es';
 import type { ConditionState } from '../../condition-trigger/conditions/types';
 import type { FolderConfig, FolderConfigWithoutID } from '../../config/schema/folders';
 import { localize } from '../../localize/localize';
-import { hasUnsupportedFilters } from '../../query-source.js';
+import { hasUnsupportedFilters, type Limited } from '../../query-source.js';
 import type { Endpoint } from '../../types';
 import { getFolderID } from '../../utils/folder';
-import type { ViewFolder, ViewItem } from '../../view/item';
+import type { ViewFolder, ViewItem, ViewMedia } from '../../view/item';
 import type { ViewItemCapabilities } from '../../view/types';
 import type { CardFoldersAPI } from '../types';
 import { FoldersExecutor } from './executor';
@@ -70,7 +70,7 @@ export class FoldersManager {
   }
 
   public async expandFolder(
-    query: FolderQuery,
+    query: Limited<FolderQuery>,
     conditionState?: ConditionState,
     engineOptions?: EngineOptions,
   ): Promise<ViewItem[] | null> {
@@ -104,9 +104,6 @@ export class FoldersManager {
     return await this._executor.getDownloadPath(
       this._api.getHASSManager().getHASS(),
       item,
-      {
-        resolvedMediaCache: this._api.getResolvedMediaCache(),
-      },
     );
   }
 
@@ -116,5 +113,9 @@ export class FoldersManager {
       item,
       favorite,
     );
+  }
+
+  public getMediaSeekTime(media: ViewMedia, target: Date): number | null {
+    return this._executor.getMediaSeekTime(media, target);
   }
 }

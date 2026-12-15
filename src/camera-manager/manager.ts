@@ -11,7 +11,7 @@ import type {
   PTZPanTiltAction,
 } from '../config/schema/actions/custom/ptz.js';
 import type { CameraConfig, Rotation } from '../config/schema/cameras.js';
-import { MEDIA_CHUNK_SIZE_DEFAULT } from '../const.js';
+import type { Limited } from '../query-source.js';
 import type { Endpoint } from '../types.js';
 import {
   allPromises,
@@ -24,8 +24,7 @@ import {
 import { getCameraID } from '../utils/camera.js';
 import { Generation } from '../utils/concurrency/generation.js';
 import { log } from '../utils/debug.js';
-import { ViewItemClassifier } from '../view/item-classifier.js';
-import type { ViewItem, ViewMedia } from '../view/item.js';
+import type { ViewMedia } from '../view/item.js';
 import type { ViewItemCapabilities } from '../view/types.js';
 import type { Camera } from './camera.js';
 import { Capabilities } from './capabilities.js';
@@ -129,11 +128,6 @@ export class QueryResultClassifier {
   }
 }
 
-interface ExtendedMediaQueryResult<T extends MediaQuery> {
-  queries: T[];
-  results: ViewItem[];
-}
-
 export class CameraManager {
   private _api: CardCameraAPI;
   private _engineFactory: CameraManagerEngineFactory;
@@ -224,7 +218,6 @@ export class CameraManager {
             eventCallback: (ev) =>
               this._api.getCameraTriggersManager().handleCameraEvent(ev),
             hassManager: this._api.getHASSManager(),
-            resolvedMediaCache: this._api.getResolvedMediaCache(),
           }))
         : null;
       if (!engine || !engineType) {
@@ -518,7 +511,7 @@ export class CameraManager {
   }
 
   public async executeMediaQueries<T extends MediaQuery>(
-    queries: T[],
+    queries: Limited<T>[],
     engineOptions?: EngineOptions,
   ): Promise<ViewMedia[] | null> {
     return this._convertQueryResultsToMedia(
@@ -556,94 +549,6 @@ export class CameraManager {
     }
 
     return Array.from(groups.values());
-  }
-
-  public async extendMediaQueries<T extends MediaQuery>(
-    queries: T[],
-    results: ViewItem[],
-    direction: 'earlier' | 'later',
-    engineOptions?: EngineOptions,
-  ): Promise<ExtendedMediaQueryResult<T> | null> {
-    const hass = this._api.getHASSManager().getHASS();
-    if (!hass) {
-      return null;
-    }
-
-    const getTimeFromResults = (want: 'earliest' | 'latest'): Date | null => {
-      let output: Date | null = null;
-      for (const result of results) {
-        if (!ViewItemClassifier.isMedia(result)) {
-          continue;
-        }
-        const startTime = result.getStartTime();
-        if (
-          startTime &&
-          (!output ||
-            (want === 'earliest' && startTime < output) ||
-            (want === 'latest' && startTime > output))
-        ) {
-          output = startTime;
-        }
-      }
-      return output;
-    };
-
-    const chunkSize =
-      this._api.getConfigManager().getCardWideConfig()?.performance?.features
-        .media_chunk_size ?? MEDIA_CHUNK_SIZE_DEFAULT;
-
-    // The queries associated with the chunk to fetch.
-    const newChunkQueries: T[] = [];
-
-    // The re-constituted combined query.
-    const extendedQueries: T[] = [];
-
-    for (const query of queries) {
-      const newChunkQuery = { ...query };
-
-      /* v8 ignore else: the else path cannot be reached -- @preserve */
-      if (direction === 'later') {
-        const latestResult = getTimeFromResults('latest');
-        if (latestResult) {
-          newChunkQuery.start = latestResult;
-          delete newChunkQuery.end;
-        }
-      } else if (direction === 'earlier') {
-        const earliestResult = getTimeFromResults('earliest');
-        if (earliestResult) {
-          newChunkQuery.end = earliestResult;
-          delete newChunkQuery.start;
-        }
-      }
-      newChunkQuery.limit = chunkSize;
-
-      extendedQueries.push({
-        ...query,
-        limit: (query.limit ?? 0) + chunkSize,
-      });
-      newChunkQueries.push(newChunkQuery);
-    }
-
-    const newChunkMedia = this._convertQueryResultsToMedia(
-      await this._handleQuery(newChunkQueries, engineOptions),
-    );
-
-    if (!newChunkMedia.length) {
-      return null;
-    }
-
-    const outputMedia = sortItems(results.concat(newChunkMedia));
-
-    // If the media did not _ACTUALLY_ get longer, there is no new media despite
-    // the increased limit, so just return null.
-    if (outputMedia.length === results.length) {
-      return null;
-    }
-
-    return {
-      queries: extendedQueries,
-      results: outputMedia,
-    };
   }
 
   public async getMediaDownloadPath(media: ViewMedia): Promise<Endpoint | null> {
